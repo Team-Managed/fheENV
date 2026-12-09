@@ -40,11 +40,39 @@ fi
 
 echo "Installing fheenv ${LATEST_TAG} (${ASSET})..."
 
-# ── Download binary ──────────────────────────────────────────────────────────
+# ── Download & verify binary ─────────────────────────────────────────────────
+mkdir -p "$INSTALL_DIR"
 DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/${ASSET}"
-TMP_FILE="$(mktemp)"
+CHECKSUMS_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/SHA256SUMS"
+TMP_FILE="$(mktemp "${INSTALL_DIR}/.fheenv-install.XXXXXX")"
+trap 'rm -f "$TMP_FILE"' EXIT
+
+EXPECTED_SHA256="$(curl -fsSL "$CHECKSUMS_URL" \
+  | awk -v asset="$ASSET" '$2 == asset || $2 == ("*" asset) { print tolower($1); exit }')"
+
+if [ -z "$EXPECTED_SHA256" ]; then
+  echo "Error: SHA256SUMS is missing an entry for ${ASSET}."
+  exit 1
+fi
 
 curl -fsSL "$DOWNLOAD_URL" -o "$TMP_FILE"
+
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL_SHA256="$(sha256sum "$TMP_FILE" | awk '{ print tolower($1) }')"
+elif command -v shasum >/dev/null 2>&1; then
+  ACTUAL_SHA256="$(shasum -a 256 "$TMP_FILE" | awk '{ print tolower($1) }')"
+else
+  echo "Error: sha256sum or shasum is required to verify the downloaded binary."
+  exit 1
+fi
+
+if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+  echo "Error: SHA-256 checksum verification failed for ${ASSET}."
+  echo "  Expected: $EXPECTED_SHA256"
+  echo "  Actual:   $ACTUAL_SHA256"
+  exit 1
+fi
+
 chmod +x "$TMP_FILE"
 
 # Remove macOS quarantine so Gatekeeper doesn't block the binary after restart
@@ -53,8 +81,8 @@ if [ "$OS" = "Darwin" ]; then
 fi
 
 # ── Install binary ───────────────────────────────────────────────────────────
-mkdir -p "$INSTALL_DIR"
 mv "$TMP_FILE" "${INSTALL_DIR}/${BINARY_NAME}"
+trap - EXIT
 
 echo "Installed fheenv to ${INSTALL_DIR}/${BINARY_NAME}"
 

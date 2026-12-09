@@ -20,3 +20,14 @@ dist/
 *.swp
 *.swo
 .vercel
+
+# Hardhat / build / workspace artifacts
+typechain-types/
+artifacts/
+cache/
+coverage/
+coverage.json
+gasReporterOutput.json
+apps/web/tsconfig.tsbuildinfo
+.source/
+.next/

@@ -21,16 +21,14 @@ jobs:
         with:
           node-version: "22"
           cache: pnpm
-          cache-dependency-path: fheenv/pnpm-lock.yaml
+          cache-dependency-path: pnpm-lock.yaml
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_KMS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
       - name: Install dependencies
-        working-directory: fheenv
         run: pnpm install --frozen-lockfile
       - name: Sign a zero-value transaction without broadcasting
-        working-directory: fheenv
         env:
           FHEENV_AWS_KMS_TEST: "1"
           FHEENV_AWS_KMS_KEY_ARN: ${{ vars.AWS_KMS_TEST_KEY_ARN }}

@@ -1,4 +1,4 @@
-# fheenv Windows installer
+﻿# fheenv Windows installer
 # Run as: irm https://raw.githubusercontent.com/Team-Managed/fheENV/main/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
@@ -24,20 +24,48 @@ if (-not $LatestTag) {
 
 Write-Host "Installing fheenv $LatestTag ($Asset)..." -ForegroundColor Cyan
 
-# ── Download binary ──────────────────────────────────────────────────────────
-$DownloadUrl = "https://github.com/$Repo/releases/download/$LatestTag/$Asset"
-$TmpFile     = Join-Path $env:TEMP "fheenv-install-$LatestTag.exe"
-
-Write-Host "Downloading from $DownloadUrl..."
-Invoke-WebRequest -Uri $DownloadUrl -OutFile $TmpFile -UseBasicParsing
-
-# ── Install binary ───────────────────────────────────────────────────────────
+# ── Download & verify binary ─────────────────────────────────────────────────
 if (-not (Test-Path $InstallDir)) {
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 }
 
-$Destination = Join-Path $InstallDir $BinaryName
-Move-Item -Force $TmpFile $Destination
+$DownloadUrl  = "https://github.com/$Repo/releases/download/$LatestTag/$Asset"
+$ChecksumsUrl = "https://github.com/$Repo/releases/download/$LatestTag/SHA256SUMS"
+$TmpFile      = Join-Path $InstallDir ".fheenv-install-$LatestTag.exe.tmp"
+
+Write-Host "Fetching SHA256SUMS..."
+$ChecksumsText = Invoke-RestMethod -Uri $ChecksumsUrl -Headers @{ "User-Agent" = "fheenv-installer" }
+$ExpectedHash = $null
+foreach ($line in ($ChecksumsText -split "`r?`n")) {
+    if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+        if ($Matches[2] -eq $Asset) {
+            $ExpectedHash = $Matches[1].ToLowerInvariant()
+            break
+        }
+    }
+}
+if (-not $ExpectedHash) {
+    Write-Error "SHA256SUMS is missing an entry for $Asset."
+    exit 1
+}
+
+Write-Host "Downloading from $DownloadUrl..."
+try {
+    Invoke-WebRequest -Uri $DownloadUrl -OutFile $TmpFile -UseBasicParsing
+    $ActualHash = (Get-FileHash -Path $TmpFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ActualHash -ne $ExpectedHash) {
+        Remove-Item -Force $TmpFile -ErrorAction SilentlyContinue
+        Write-Error "SHA-256 checksum verification failed for $Asset (expected $ExpectedHash, got $ActualHash)."
+        exit 1
+    }
+
+    # ── Install binary ───────────────────────────────────────────────────────
+    $Destination = Join-Path $InstallDir $BinaryName
+    Move-Item -Force $TmpFile $Destination
+} catch {
+    Remove-Item -Force $TmpFile -ErrorAction SilentlyContinue
+    throw
+}
 
 Write-Host "Installed fheenv to $Destination" -ForegroundColor Green
 
