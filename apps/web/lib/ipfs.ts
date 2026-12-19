@@ -1,5 +1,5 @@
 import { type Address, type WalletClient } from "viem";
-import { buildIpfsUploadMessage } from "./ipfs-auth";
+import { buildIpfsUnpinMessage, buildIpfsUploadMessage, SAFE_CID_PATTERN } from "./ipfs-auth";
 
 const DEFAULT_IPFS_GATEWAYS = [
   "https://gateway.pinata.cloud/ipfs",
@@ -77,6 +77,55 @@ export async function uploadToIPFS(content: string, options: UploadToIPFSOptions
   }
   const data = (await res.json()) as { cid: string };
   return data.cid;
+}
+
+export interface UnpinFromIPFSOptions {
+  projectId: bigint;
+  envName: string;
+  walletClient: WalletClient;
+  account: Address;
+}
+
+export async function unpinFromIPFS(cid: string, options: UnpinFromIPFSOptions): Promise<void> {
+  const cleanCid = cid.trim().replace(/^\/+/, "");
+  if (!cleanCid || !SAFE_CID_PATTERN.test(cleanCid)) {
+    throw new Error("Invalid IPFS CID format.");
+  }
+
+  const normalizedEnv = options.envName.trim().toLowerCase();
+  const projectId = options.projectId.toString();
+  const timestamp = Date.now();
+  const nonce = crypto.randomUUID();
+
+  const message = buildIpfsUnpinMessage({
+    projectId,
+    envName: normalizedEnv,
+    cid: cleanCid,
+    timestamp,
+    nonce,
+  });
+  const signature = await options.walletClient.signMessage({
+    account: options.account,
+    message,
+  });
+
+  const res = await fetch("/api/ipfs", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      projectId,
+      envName: normalizedEnv,
+      cid: cleanCid,
+      timestamp,
+      nonce,
+      signature,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(`IPFS unpin failed: ${err.error || res.statusText}`);
+  }
 }
 
 export async function fetchFromIPFS(cid: string): Promise<string> {
