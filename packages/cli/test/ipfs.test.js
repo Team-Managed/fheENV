@@ -1,5 +1,9 @@
 const assert = require("node:assert/strict");
-const { fetchFromIPFSNode, resolveIpfsGateways } = require("../src/lib/ipfs-node");
+const {
+  fetchFromIPFSNode,
+  resolveIpfsGateways,
+  unpinFromIPFSNode,
+} = require("../src/lib/ipfs-node");
 
 describe("IPFS gateway resilience", function () {
   it("prepends valid custom HTTPS gateway and rejects non-HTTPS gateways", function () {
@@ -57,5 +61,62 @@ describe("IPFS gateway resilience", function () {
       "https://gw1.example/ipfs/bafy-404",
       "https://gw2.example/ipfs/bafy-404",
     ]);
+  });
+});
+
+describe("IPFS Pinata unpinning", function () {
+  it("rejects empty CIDs and CIDs with invalid characters", async function () {
+    await assert.rejects(
+      () => unpinFromIPFSNode("", "jwt-token", { httpDelete: async () => undefined }),
+      /Invalid IPFS CID format/,
+    );
+    await assert.rejects(
+      () => unpinFromIPFSNode("   ", "jwt-token", { httpDelete: async () => undefined }),
+      /Invalid IPFS CID format/,
+    );
+    await assert.rejects(
+      () => unpinFromIPFSNode("../foo", "jwt-token", { httpDelete: async () => undefined }),
+      /Invalid IPFS CID format/,
+    );
+    await assert.rejects(
+      () => unpinFromIPFSNode("Qm bad", "jwt-token", { httpDelete: async () => undefined }),
+      /Invalid IPFS CID format/,
+    );
+  });
+
+  it("calls Pinata DELETE unpin endpoint with Bearer JWT and timeout", async function () {
+    const calls = [];
+    await unpinFromIPFSNode(
+      "  /bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi ",
+      "secret-jwt",
+      {
+        timeoutMs: 8_000,
+        httpDelete: async (url, headers, timeoutMs) => {
+          calls.push({ url, headers, timeoutMs });
+        },
+      },
+    );
+
+    assert.deepEqual(calls, [
+      {
+        url: "https://api.pinata.cloud/pinning/unpin/bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        headers: { Authorization: "Bearer secret-jwt" },
+        timeoutMs: 8_000,
+      },
+    ]);
+  });
+
+  it("propagates Pinata HTTP errors cleanly", async function () {
+    await assert.rejects(
+      () =>
+        unpinFromIPFSNode("QmValidCid123", "secret-jwt", {
+          httpDelete: async () => {
+            const err = new Error("Request failed with status code 401");
+            err.status = 401;
+            throw err;
+          },
+        }),
+      /401/,
+    );
   });
 });
