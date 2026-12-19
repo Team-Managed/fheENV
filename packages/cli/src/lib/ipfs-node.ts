@@ -119,3 +119,35 @@ export async function fetchFromIPFSNode(
 
   throw new Error(`Failed to fetch IPFS CID ${cleanCid} from all gateways: ${errors.join("; ")}`);
 }
+
+const SAFE_CID_PATTERN = /^[A-Za-z0-9]+$/;
+
+export interface UnpinIpfsOptions {
+  timeoutMs?: number;
+  httpDelete?: (url: string, headers: Record<string, string>, timeoutMs: number) => Promise<void>;
+}
+
+export async function unpinFromIPFSNode(
+  cid: string,
+  jwt: string,
+  options: UnpinIpfsOptions = {},
+): Promise<void> {
+  const cleanCid = cid.trim().replace(/^\/+/, "");
+  if (!cleanCid || !SAFE_CID_PATTERN.test(cleanCid)) {
+    throw new Error("Invalid IPFS CID format.");
+  }
+  if (!jwt.trim()) {
+    throw new Error("Pinata JWT is required to unpin a blob.");
+  }
+
+  const url = `https://api.pinata.cloud/pinning/unpin/${encodeURIComponent(cleanCid)}`;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_IPFS_TIMEOUT_MS;
+  const headers = { Authorization: `Bearer ${jwt}` };
+
+  if (options.httpDelete) {
+    await options.httpDelete(url, headers, timeoutMs);
+    return;
+  }
+
+  await axios.delete(url, { headers, timeout: timeoutMs });
+}
