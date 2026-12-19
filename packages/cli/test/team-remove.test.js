@@ -106,4 +106,17 @@ describe("team removal", function () {
 
     assert.equal(passedEnvFile, undefined);
   });
+
+  it("passes unpinPrevious: true to rotate", async function () {
+    let capturedRotateOptions;
+
+    await removeMemberAndRotate(options, {
+      revoke: async () => undefined,
+      rotate: async (opts) => {
+        capturedRotateOptions = opts;
+      },
+    });
+
+    assert.equal(capturedRotateOptions.unpinPrevious, true);
+  });
 });
