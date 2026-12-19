@@ -4,9 +4,12 @@ import { readProjectConfig } from "../lib/config";
 import { createCommandContext, withCommandContext } from "../lib/command-context";
 import { removeOwner } from "../lib/contracts-node";
 import { getAddress, isAddress, type Address } from "viem";
+import { teamRemoveCommand } from "./team-remove";
 
 export interface TeamRemoveOwnerOptions {
   owner: string;
+  revokeEnv?: string;
+  envFile?: string;
 }
 
 export async function teamRemoveOwnerCommand(opts: TeamRemoveOwnerOptions): Promise<void> {
@@ -36,12 +39,21 @@ export async function teamRemoveOwnerCommand(opts: TeamRemoveOwnerOptions): Prom
         spinner.succeed(
           chalk.green(`Co-owner removed: ${owner} can no longer manage this project`),
         );
-        console.log(
-          chalk.dim(
-            "  They retain any env-level decrypt access previously granted.\n" +
-              "  Run `fheenv team remove -m <address>` and then rotate to fully revoke.",
-          ),
-        );
+        if (opts.revokeEnv) {
+          await context.close();
+          await teamRemoveCommand({
+            member: owner,
+            envName: opts.revokeEnv,
+            envFile: opts.envFile,
+          });
+        } else {
+          console.log(
+            chalk.dim(
+              "  They retain any env-level decrypt access previously granted.\n" +
+                `  Run \`fheenv team remove -m ${owner} --env <env>\` to revoke and rotate.`,
+            ),
+          );
+        }
       },
     );
   } catch (err) {
