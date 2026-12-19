@@ -1,12 +1,27 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useAccount, usePublicClient, useWalletClient } from "wagmi";
+import { aesDecrypt, joinUint128ToAesKey } from "@/lib/aes";
+import { unwrapBlobEnvelope } from "@/lib/blob-envelope";
+import {
+  PartialRotationError,
+  rotateAndCommitEnv,
+  type SnapshotRotationResult,
+} from "@/lib/env-rotation";
+import { fetchFromIPFS } from "@/lib/ipfs";
 import { REGISTRY_ABI, REGISTRY_ADDRESS, REGISTRY_DEPLOY_BLOCK } from "@/lib/contracts";
 import { fetchActiveMembersFromLogs, normalizeEnvName, type ChunkedLogClient } from "@/lib/logs";
-import { Users, Loader2, AlertTriangle } from "lucide-react";
+import { Users, Loader2, AlertTriangle, ShieldCheck } from "lucide-react";
 import { isAddress, type Address } from "viem";
 
-type Props = { projectId: bigint; envName: string; refreshKey?: number };
+type Props = {
+  projectId: bigint;
+  envName: string;
+  refreshKey?: number;
+  onUpdated?: () => void;
+};
+
+type EnvTuple = readonly [bigint, bigint, string, bigint, bigint];
 
 const inputStyle = {
   background: "rgba(3,7,18,0.6)",
@@ -21,7 +36,7 @@ const inputStyle = {
   width: "100%",
 };
 
-export function TeamManager({ projectId, envName, refreshKey = 0 }: Props) {
+export function TeamManager({ projectId, envName, refreshKey = 0, onUpdated }: Props) {
   const normalizedEnv = normalizeEnvName(envName);
   const { address } = useAccount();
   const publicClient = usePublicClient();
@@ -43,14 +58,26 @@ export function TeamManager({ projectId, envName, refreshKey = 0 }: Props) {
   const [batchSuccess, setBatchSuccess] = useState(false);
 
   const [revokeAddr, setRevokeAddr] = useState("");
+  const [rotateOnRevoke, setRotateOnRevoke] = useState(true);
   const [revokeLoading, setRevokeLoading] = useState(false);
+  const [revokeProgress, setRevokeProgress] = useState("");
   const [revokeError, setRevokeError] = useState<string | null>(null);
+  const [revokeRecoveryCmd, setRevokeRecoveryCmd] = useState<string | null>(null);
   const [revokeSuccess, setRevokeSuccess] = useState(false);
+  const [revokeRotationResult, setRevokeRotationResult] = useState<SnapshotRotationResult | null>(
+    null,
+  );
 
   const [removeOwnerAddr, setRemoveOwnerAddr] = useState("");
+  const [alsoRevokeEnv, setAlsoRevokeEnv] = useState(false);
   const [removeOwnerLoading, setRemoveOwnerLoading] = useState(false);
+  const [removeOwnerProgress, setRemoveOwnerProgress] = useState("");
   const [removeOwnerError, setRemoveOwnerError] = useState<string | null>(null);
+  const [removeOwnerRecoveryCmd, setRemoveOwnerRecoveryCmd] = useState<string | null>(null);
   const [removeOwnerSuccess, setRemoveOwnerSuccess] = useState(false);
+  const [lastRemovedOwner, setLastRemovedOwner] = useState<string | null>(null);
+  const [removeOwnerRotationResult, setRemoveOwnerRotationResult] =
+    useState<SnapshotRotationResult | null>(null);
 
   useEffect(() => {
     if (!publicClient || REGISTRY_DEPLOY_BLOCK === null) return;
@@ -160,6 +187,84 @@ export function TeamManager({ projectId, envName, refreshKey = 0 }: Props) {
     }
   }
 
+  async function revokeAndMaybeRotate(
+    target: Address,
+    shouldRotate: boolean,
+    onProgress: (msg: string) => void,
+  ): Promise<SnapshotRotationResult | null> {
+    if (!walletClient || !publicClient || !address) {
+      throw new Error("Wallet is not connected.");
+    }
+
+    onProgress("Revoking on-chain access…");
+    const { request } = await publicClient.simulateContract({
+      address: REGISTRY_ADDRESS,
+      abi: REGISTRY_ABI,
+      functionName: "revokeAccess",
+      args: [projectId, normalizedEnv, target],
+      account: address,
+    });
+    await publicClient.waitForTransactionReceipt({
+      hash: await walletClient.writeContract(request),
+    });
+
+    if (!shouldRotate) {
+      return null;
+    }
+
+    onProgress("Reading current environment state…");
+    const rawEnvData = await publicClient.readContract({
+      address: REGISTRY_ADDRESS,
+      abi: REGISTRY_ABI,
+      functionName: "getEnvironment",
+      args: [projectId, normalizedEnv],
+    });
+    const envData = rawEnvData as unknown as EnvTuple;
+    const [aesKeyHighHandle, aesKeyLowHandle, blobCid, version] = envData;
+
+    if (!blobCid || (aesKeyHighHandle === 0n && aesKeyLowHandle === 0n)) {
+      return null;
+    }
+
+    onProgress("Connecting to CoFHE…");
+    const { cofheClient, FheTypes } = await import("@/lib/cofhe");
+    await cofheClient.connect(
+      publicClient as unknown as Parameters<typeof cofheClient.connect>[0],
+      walletClient as unknown as Parameters<typeof cofheClient.connect>[1],
+    );
+
+    onProgress("Creating FHE permit…");
+    await cofheClient.permits.getOrCreateSelfPermit();
+
+    onProgress("Decrypting AES key halves…");
+    const [highDecrypted, lowDecrypted] = await Promise.all([
+      cofheClient.decryptForView(aesKeyHighHandle, FheTypes.Uint128).withPermit().execute(),
+      cofheClient.decryptForView(aesKeyLowHandle, FheTypes.Uint128).withPermit().execute(),
+    ]);
+
+    onProgress("Fetching & verifying encrypted blob from IPFS…");
+    const encryptedBlob = await fetchFromIPFS(blobCid);
+    const { ciphertext } = await unwrapBlobEnvelope(encryptedBlob);
+
+    onProgress("Decrypting .env in memory…");
+    const aesKey = joinUint128ToAesKey(highDecrypted as bigint, lowDecrypted as bigint);
+    const plaintext = await aesDecrypt(ciphertext, aesKey);
+
+    return rotateAndCommitEnv({
+      projectId,
+      envName: normalizedEnv,
+      currentVersion: version,
+      previousCid: blobCid,
+      plaintext,
+      excludeMembers: [target],
+      unpinPrevious: true,
+      address,
+      publicClient,
+      walletClient,
+      onProgress,
+    });
+  }
+
   async function handleRevoke() {
     if (!walletClient || !publicClient || !address) return;
     const target = revokeAddr.trim();
@@ -168,26 +273,32 @@ export function TeamManager({ projectId, envName, refreshKey = 0 }: Props) {
       return;
     }
     setRevokeLoading(true);
+    setRevokeProgress("");
     setRevokeError(null);
+    setRevokeRecoveryCmd(null);
     setRevokeSuccess(false);
+    setRevokeRotationResult(null);
     try {
-      const { request } = await publicClient.simulateContract({
-        address: REGISTRY_ADDRESS,
-        abi: REGISTRY_ABI,
-        functionName: "revokeAccess",
-        args: [projectId, normalizedEnv, target],
-        account: address,
-      });
-      await publicClient.waitForTransactionReceipt({
-        hash: await walletClient.writeContract(request),
-      });
+      const rotationResult = await revokeAndMaybeRotate(target, rotateOnRevoke, (msg) =>
+        setRevokeProgress(msg),
+      );
+      setRevokeRotationResult(rotationResult);
       setRevokeSuccess(true);
       setRevokeAddr("");
       setReloadTick((t) => t + 1);
+      onUpdated?.();
     } catch (e: unknown) {
-      setRevokeError(e instanceof Error ? e.message : String(e));
+      if (e instanceof PartialRotationError) {
+        setRevokeError(e.message);
+        setRevokeRecoveryCmd(e.recoveryCommand);
+        setReloadTick((t) => t + 1);
+        onUpdated?.();
+      } else {
+        setRevokeError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setRevokeLoading(false);
+      setRevokeProgress("");
     }
   }
 
@@ -198,17 +309,21 @@ export function TeamManager({ projectId, envName, refreshKey = 0 }: Props) {
       setRemoveOwnerError("Enter a valid Ethereum address");
       return;
     }
-    if (
-      !window.confirm(
-        `Remove ${target} as a project co-owner? This does not revoke existing environment decrypt access.`,
-      )
-    ) {
+    const confirmMsg = alsoRevokeEnv
+      ? `Remove ${target} as a project co-owner, revoke access to ${normalizedEnv}, and rotate the environment key?`
+      : `Remove ${target} as a project co-owner? This does not revoke existing environment decrypt access.`;
+    if (!window.confirm(confirmMsg)) {
       return;
     }
     setRemoveOwnerLoading(true);
+    setRemoveOwnerProgress("");
     setRemoveOwnerError(null);
+    setRemoveOwnerRecoveryCmd(null);
     setRemoveOwnerSuccess(false);
+    setRemoveOwnerRotationResult(null);
+    setLastRemovedOwner(null);
     try {
+      setRemoveOwnerProgress("Removing co-owner on-chain…");
       const { request } = await publicClient.simulateContract({
         address: REGISTRY_ADDRESS,
         abi: REGISTRY_ABI,
@@ -219,12 +334,31 @@ export function TeamManager({ projectId, envName, refreshKey = 0 }: Props) {
       await publicClient.waitForTransactionReceipt({
         hash: await walletClient.writeContract(request),
       });
+
+      setLastRemovedOwner(target);
+      if (alsoRevokeEnv) {
+        const rotationResult = await revokeAndMaybeRotate(target, true, (msg) =>
+          setRemoveOwnerProgress(msg),
+        );
+        setRemoveOwnerRotationResult(rotationResult);
+        setReloadTick((t) => t + 1);
+        onUpdated?.();
+      }
+
       setRemoveOwnerSuccess(true);
       setRemoveOwnerAddr("");
     } catch (e: unknown) {
-      setRemoveOwnerError(e instanceof Error ? e.message : String(e));
+      if (e instanceof PartialRotationError) {
+        setRemoveOwnerError(e.message);
+        setRemoveOwnerRecoveryCmd(e.recoveryCommand);
+        setReloadTick((t) => t + 1);
+        onUpdated?.();
+      } else {
+        setRemoveOwnerError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setRemoveOwnerLoading(false);
+      setRemoveOwnerProgress("");
     }
   }
 
@@ -416,8 +550,34 @@ export function TeamManager({ projectId, envName, refreshKey = 0 }: Props) {
               {revokeLoading ? "…" : "Revoke"}
             </button>
           </div>
-          {revokeError && <p className="text-xs text-red-400 mt-1.5 font-mono">{revokeError}</p>}
-          {revokeSuccess && (
+          <label className="mt-2.5 flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={rotateOnRevoke}
+              onChange={(e) => setRotateOnRevoke(e.target.checked)}
+              className="accent-teal-400"
+            />
+            Rotate key &amp; re-encrypt after revoking (recommended)
+          </label>
+          {revokeLoading && revokeProgress && (
+            <p
+              className="text-xs font-mono mt-2 animate-pulse"
+              style={{ color: "var(--brand-blue)" }}
+            >
+              {revokeProgress}
+            </p>
+          )}
+          {revokeError && (
+            <div className="mt-2 space-y-1.5">
+              <p className="text-xs text-red-400 font-mono break-all">{revokeError}</p>
+              {revokeRecoveryCmd && (
+                <p className="text-xs font-mono text-amber-400">
+                  Recovery command: <code>{revokeRecoveryCmd}</code>
+                </p>
+              )}
+            </div>
+          )}
+          {revokeSuccess && !revokeRotationResult && (
             <div
               className="mt-3 flex items-start gap-2 rounded-xl px-4 py-3 text-xs"
               style={{
@@ -428,12 +588,81 @@ export function TeamManager({ projectId, envName, refreshKey = 0 }: Props) {
               <AlertTriangle className="size-3.5 text-yellow-400 mt-0.5 shrink-0" />
               <div style={{ color: "#fbbf24" }}>
                 <p className="font-semibold mb-0.5">Rotation required</p>
-                <p className="font-normal" style={{ color: "rgba(251,191,36,0.7)" }}>
-                  The removed member may still hold a cached AES key. Re-save or run{" "}
+                <p className="font-normal" style={{ color: "rgba(251,191,36,0.75)" }}>
+                  The revoked member retains FHE access on the current handles until a new key is
+                  committed. Run{" "}
                   <code className="font-mono">fheenv rotate --env {normalizedEnv}</code> to issue
                   new ciphertexts they cannot decrypt.
                 </p>
               </div>
+            </div>
+          )}
+          {revokeSuccess && revokeRotationResult && (
+            <div className="mt-3 space-y-2.5">
+              <div
+                className="flex items-start gap-2 rounded-xl px-4 py-3 text-xs"
+                style={{
+                  background: "rgba(45,212,191,0.07)",
+                  border: "1px solid rgba(45,212,191,0.25)",
+                }}
+              >
+                <ShieldCheck
+                  className="size-3.5 mt-0.5 shrink-0"
+                  style={{ color: "var(--brand-blue)" }}
+                />
+                <div>
+                  <p className="font-semibold" style={{ color: "var(--brand-blue)" }}>
+                    Revoked &amp; rotated to v{revokeRotationResult.newVersion.toString()}
+                  </p>
+                  <p className="mt-0.5" style={{ color: "var(--text-muted)" }}>
+                    Re-granted {revokeRotationResult.membersRegranted.length} active member(s)
+                    {revokeRotationResult.unpinnedPrevious ? " · previous blob unpinned" : ""}.
+                  </p>
+                </div>
+              </div>
+              {revokeRotationResult.unpinWarning && (
+                <div
+                  className="flex items-start gap-2 rounded-xl px-4 py-3 text-xs"
+                  style={{
+                    background: "rgba(234,179,8,0.07)",
+                    border: "1px solid rgba(234,179,8,0.25)",
+                  }}
+                >
+                  <AlertTriangle className="size-3.5 text-yellow-400 mt-0.5 shrink-0" />
+                  <p style={{ color: "#fbbf24" }} className="break-all">
+                    {revokeRotationResult.unpinWarning}
+                    {revokeRotationResult.previousCid && (
+                      <>
+                        {" "}
+                        Old CID:{" "}
+                        <code className="font-mono">{revokeRotationResult.previousCid}</code>
+                      </>
+                    )}
+                  </p>
+                </div>
+              )}
+              {revokeRotationResult.secretKeyNames.length > 0 && (
+                <div
+                  className="rounded-xl px-4 py-3 text-xs"
+                  style={{
+                    background: "rgba(234,179,8,0.05)",
+                    border: "1px solid rgba(234,179,8,0.2)",
+                  }}
+                >
+                  <p className="font-semibold mb-1" style={{ color: "#fbbf24" }}>
+                    Post-revoke credential rotation checklist (key names only)
+                  </p>
+                  <p className="mb-2" style={{ color: "rgba(251,191,36,0.75)" }}>
+                    Rotate these upstream credentials at their providers and re-save this
+                    environment:
+                  </p>
+                  <ul className="space-y-1 font-mono text-slate-300">
+                    {revokeRotationResult.secretKeyNames.map((keyName) => (
+                      <li key={keyName}>• {keyName}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -475,13 +704,132 @@ export function TeamManager({ projectId, envName, refreshKey = 0 }: Props) {
               {removeOwnerLoading ? "…" : "Remove"}
             </button>
           </div>
+          <label className="mt-2.5 flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={alsoRevokeEnv}
+              onChange={(e) => setAlsoRevokeEnv(e.target.checked)}
+              className="accent-teal-400"
+            />
+            Also revoke from <span className="font-mono">{normalizedEnv}</span> and rotate
+          </label>
+          {removeOwnerLoading && removeOwnerProgress && (
+            <p
+              className="text-xs font-mono mt-2 animate-pulse"
+              style={{ color: "var(--brand-blue)" }}
+            >
+              {removeOwnerProgress}
+            </p>
+          )}
           {removeOwnerError && (
-            <p className="text-xs text-red-400 mt-1.5 font-mono">{removeOwnerError}</p>
+            <div className="mt-2 space-y-1.5">
+              <p className="text-xs text-red-400 font-mono break-all">{removeOwnerError}</p>
+              {removeOwnerRecoveryCmd && (
+                <p className="text-xs font-mono text-amber-400">
+                  Recovery command: <code>{removeOwnerRecoveryCmd}</code>
+                </p>
+              )}
+            </div>
           )}
           {removeOwnerSuccess && (
-            <p className="text-xs mt-1.5 font-medium" style={{ color: "var(--aqua)" }}>
-              Co-owner removed ✓
-            </p>
+            <div className="mt-2.5 space-y-2.5">
+              <p className="text-xs font-medium" style={{ color: "var(--aqua)" }}>
+                Co-owner removed ✓
+              </p>
+              {!removeOwnerRotationResult && lastRemovedOwner && (
+                <div
+                  className="flex items-start gap-2 rounded-xl px-4 py-3 text-xs"
+                  style={{
+                    background: "rgba(234,179,8,0.07)",
+                    border: "1px solid rgba(234,179,8,0.25)",
+                  }}
+                >
+                  <AlertTriangle className="size-3.5 text-yellow-400 mt-0.5 shrink-0" />
+                  <p style={{ color: "#fbbf24" }}>
+                    Environment-level decrypt access persists for this address. Run{" "}
+                    <code className="font-mono">
+                      fheenv team remove -m {lastRemovedOwner} --env {normalizedEnv}
+                    </code>{" "}
+                    to revoke and rotate.
+                  </p>
+                </div>
+              )}
+              {removeOwnerRotationResult && (
+                <>
+                  <div
+                    className="flex items-start gap-2 rounded-xl px-4 py-3 text-xs"
+                    style={{
+                      background: "rgba(45,212,191,0.07)",
+                      border: "1px solid rgba(45,212,191,0.25)",
+                    }}
+                  >
+                    <ShieldCheck
+                      className="size-3.5 mt-0.5 shrink-0"
+                      style={{ color: "var(--brand-blue)" }}
+                    />
+                    <div>
+                      <p className="font-semibold" style={{ color: "var(--brand-blue)" }}>
+                        Revoked from {normalizedEnv} &amp; rotated to v
+                        {removeOwnerRotationResult.newVersion.toString()}
+                      </p>
+                      <p className="mt-0.5" style={{ color: "var(--text-muted)" }}>
+                        Re-granted {removeOwnerRotationResult.membersRegranted.length} active
+                        member(s)
+                        {removeOwnerRotationResult.unpinnedPrevious
+                          ? " · previous blob unpinned"
+                          : ""}
+                        .
+                      </p>
+                    </div>
+                  </div>
+                  {removeOwnerRotationResult.unpinWarning && (
+                    <div
+                      className="flex items-start gap-2 rounded-xl px-4 py-3 text-xs"
+                      style={{
+                        background: "rgba(234,179,8,0.07)",
+                        border: "1px solid rgba(234,179,8,0.25)",
+                      }}
+                    >
+                      <AlertTriangle className="size-3.5 text-yellow-400 mt-0.5 shrink-0" />
+                      <p style={{ color: "#fbbf24" }} className="break-all">
+                        {removeOwnerRotationResult.unpinWarning}
+                        {removeOwnerRotationResult.previousCid && (
+                          <>
+                            {" "}
+                            Old CID:{" "}
+                            <code className="font-mono">
+                              {removeOwnerRotationResult.previousCid}
+                            </code>
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  )}
+                  {removeOwnerRotationResult.secretKeyNames.length > 0 && (
+                    <div
+                      className="rounded-xl px-4 py-3 text-xs"
+                      style={{
+                        background: "rgba(234,179,8,0.05)",
+                        border: "1px solid rgba(234,179,8,0.2)",
+                      }}
+                    >
+                      <p className="font-semibold mb-1" style={{ color: "#fbbf24" }}>
+                        Post-revoke credential rotation checklist (key names only)
+                      </p>
+                      <p className="mb-2" style={{ color: "rgba(251,191,36,0.75)" }}>
+                        Rotate these upstream credentials at their providers and re-save this
+                        environment:
+                      </p>
+                      <ul className="space-y-1 font-mono text-slate-300">
+                        {removeOwnerRotationResult.secretKeyNames.map((keyName) => (
+                          <li key={keyName}>• {keyName}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           )}
         </section>
       </div>
