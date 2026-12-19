@@ -7,10 +7,12 @@ import {
   IpfsAuthError,
   RATE_LIMIT_MAX_UPLOADS,
   RATE_LIMIT_WINDOW_MS,
+  verifyIpfsUnpinRequest,
   verifyIpfsUploadRequest,
 } from "@/lib/ipfs-auth";
 
 const PINATA_API = "https://api.pinata.cloud/pinning/pinFileToIPFS";
+const PINATA_UNPIN_API = "https://api.pinata.cloud/pinning/unpin";
 const PINATA_UPLOAD_TIMEOUT_MS = 15_000;
 const DEFAULT_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com";
 
@@ -148,6 +150,98 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json(
       { error: `Upload failed: ${err instanceof Error ? err.message : String(err)}` },
+      { status: 500 },
+    );
+  }
+}
+
+/**
+ * Authenticated, rate-limited server-side IPFS unpin proxy.
+ * Keeps PINATA_JWT on the server and requires an EIP-191 signature from a
+ * current on-chain owner of the target project.
+ */
+export async function DELETE(req: NextRequest) {
+  const jwt = process.env.PINATA_JWT;
+  if (!jwt) {
+    return NextResponse.json({ error: "PINATA_JWT not configured on server" }, { status: 500 });
+  }
+
+  try {
+    let body: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = await req.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        body = parsed as Record<string, unknown>;
+      }
+    } catch {
+      body = null;
+    }
+
+    const searchParams = req.nextUrl.searchParams;
+    const readField = (key: string): string => {
+      if (body && key in body && body[key] !== undefined && body[key] !== null) {
+        return String(body[key]);
+      }
+      return searchParams.get(key) ?? "";
+    };
+
+    const projectId = readField("projectId");
+    const envName = readField("envName");
+    const cid = readField("cid");
+    const timestamp = Number(readField("timestamp"));
+    const nonce = readField("nonce");
+    const signature = readField("signature") as Hex;
+
+    const publicClient = getServerPublicClient();
+    const verified = await verifyIpfsUnpinRequest(
+      {
+        projectId,
+        envName,
+        cid,
+        timestamp,
+        nonce,
+        signature,
+      },
+      {
+        recoverAddress: (message, sig) => recoverMessageAddress({ message, signature: sig }),
+        hasSeenNonce,
+        markNonce,
+        checkRateLimit,
+        isProjectOwner: (id, signer) =>
+          publicClient.readContract({
+            address: REGISTRY_ADDRESS,
+            abi: REGISTRY_ABI,
+            functionName: "owners",
+            args: [id, signer],
+          }),
+      },
+    );
+
+    const res = await fetch(`${PINATA_UNPIN_API}/${encodeURIComponent(verified.cid)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${jwt}` },
+      signal: AbortSignal.timeout(PINATA_UPLOAD_TIMEOUT_MS),
+    });
+
+    if (res.status === 404) {
+      return NextResponse.json({ unpinned: true, alreadyMissing: true });
+    }
+
+    if (!res.ok) {
+      const text = await res.text();
+      return NextResponse.json(
+        { error: `Pinata unpin failed: ${res.status} ${text}` },
+        { status: 502 },
+      );
+    }
+
+    return NextResponse.json({ unpinned: true, alreadyMissing: false });
+  } catch (err) {
+    if (err instanceof IpfsAuthError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    return NextResponse.json(
+      { error: `Unpin failed: ${err instanceof Error ? err.message : String(err)}` },
       { status: 500 },
     );
   }
