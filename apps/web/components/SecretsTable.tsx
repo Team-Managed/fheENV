@@ -1,22 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useAccount, usePublicClient, useWalletClient, useReadContract } from "wagmi";
-import {
-  generateAesKey,
-  aesEncrypt,
-  aesDecrypt,
-  joinUint128ToAesKey,
-  splitAesKeyToUint128,
-} from "@/lib/aes";
-import { fetchFromIPFS, uploadToIPFS } from "@/lib/ipfs";
+import { aesDecrypt, joinUint128ToAesKey } from "@/lib/aes";
+import { unwrapBlobEnvelope } from "@/lib/blob-envelope";
+import { rotateAndCommitEnv } from "@/lib/env-rotation";
+import { fetchFromIPFS } from "@/lib/ipfs";
 import { parseEnv, serializeEnv } from "@/lib/envParser";
-import { CHAIN_ID, REGISTRY_ABI, REGISTRY_ADDRESS, REGISTRY_DEPLOY_BLOCK } from "@/lib/contracts";
-import {
-  fetchActiveMembersFromLogs,
-  normalizeEnvName,
-  regrantMembersInBatches,
-  type ChunkedLogClient,
-} from "@/lib/logs";
+import { CHAIN_ID, REGISTRY_ABI, REGISTRY_ADDRESS } from "@/lib/contracts";
+import { normalizeEnvName } from "@/lib/logs";
 import {
   Eye,
   EyeOff,
@@ -99,6 +90,23 @@ export function SecretsTable({ projectId, envName, refreshKey, onUpdated }: Prop
     setError(null);
     setSecrets(null);
     try {
+      // UX fast-fail only — hasAccess() is not a cryptographic boundary.
+      // The real boundary for the current version is the fresh AES-256 key and new FHE ciphertext handles.
+      setLoadingMsg("Checking environment access…");
+      const allowed = await publicClient.readContract({
+        address: REGISTRY_ADDRESS,
+        abi: REGISTRY_ABI,
+        functionName: "hasAccess",
+        args: [projectId, normalizedEnv, address],
+      });
+      if (!allowed) {
+        setError(
+          "Access denied: your wallet does not have access to this environment (it may have been revoked).",
+        );
+        setLoadingMsg("");
+        return;
+      }
+
       setLoadingMsg("Connecting to CoFHE…");
       const { cofheClient, FheTypes } = await import("@/lib/cofhe");
       await cofheClient.connect(
@@ -124,9 +132,10 @@ export function SecretsTable({ projectId, envName, refreshKey, onUpdated }: Prop
       ]);
       setLoadingMsg("Fetching encrypted blob from IPFS…");
       const encryptedBlob = await fetchFromIPFS(blobCid);
-      setLoadingMsg("Decrypting .env locally…");
+      setLoadingMsg("Verifying & decrypting .env locally…");
+      const { ciphertext } = await unwrapBlobEnvelope(encryptedBlob);
       const aesKey = joinUint128ToAesKey(highDecrypted as bigint, lowDecrypted as bigint);
-      const plaintext = await aesDecrypt(encryptedBlob, aesKey);
+      const plaintext = await aesDecrypt(ciphertext, aesKey);
       setSecrets(parseEnv(plaintext));
       setLoadingMsg("");
     } catch (e: unknown) {
@@ -199,87 +208,25 @@ export function SecretsTable({ projectId, envName, refreshKey, onUpdated }: Prop
     setSaveMsg("Generating new AES key…");
     try {
       const currentVersion = version ?? 0n;
-      let membersToRegrant: `0x${string}`[] = [];
-      if (currentVersion > 0n) {
-        if (REGISTRY_DEPLOY_BLOCK === null) {
-          throw new Error(
-            "NEXT_PUBLIC_REGISTRY_DEPLOY_BLOCK must be configured to preserve team access during updates.",
-          );
-        }
-        setSaveMsg("Snapshotting active team members…");
-        const activeMembers = await fetchActiveMembersFromLogs(
-          publicClient as unknown as ChunkedLogClient,
-          REGISTRY_ADDRESS,
-          projectId,
-          normalizedEnv,
-          REGISTRY_DEPLOY_BLOCK,
-        );
-        const selfLower = address.toLowerCase();
-        membersToRegrant = activeMembers.filter((m) => m.toLowerCase() !== selfLower);
-      }
-
-      // 1. Serialize edited secrets to .env string
       const content = serializeEnv(editedSecrets);
 
-      // 2. Encrypt with fresh AES key
-      setSaveMsg("Encrypting with AES-256-GCM…");
-      const aesKey = await generateAesKey();
-      const encryptedBlob = await aesEncrypt(content, aesKey);
-
-      // 3. Sign & upload to IPFS
-      setSaveMsg("Signing & uploading to IPFS…");
-      const cid = await uploadToIPFS(encryptedBlob, {
-        name: `${projectId}-${normalizedEnv}`,
+      await rotateAndCommitEnv({
         projectId,
         envName: normalizedEnv,
+        currentVersion,
+        previousCid: blobCid ?? null,
+        plaintext: content,
+        unpinPrevious: false,
+        address,
+        publicClient,
         walletClient,
-        account: address,
+        onProgress: (msg) => setSaveMsg(msg),
       });
-
-      // 4. FHE-encrypt new key halves
-      setSaveMsg("FHE-encrypting AES key…");
-      const { cofheClient, Encryptable } = await import("@/lib/cofhe");
-      await cofheClient.connect(publicClient, walletClient);
-      const [keyHigh, keyLow] = splitAesKeyToUint128(aesKey);
-
-      const [encHigh, encLow, inputProof] = await cofheClient
-        .encryptInputs([Encryptable.uint128(keyHigh), Encryptable.uint128(keyLow)])
-        .setConsumingContract(REGISTRY_ADDRESS)
-        .execute();
-      if (!encHigh || !encLow || !inputProof) {
-        throw new Error("CoFHE encryption did not return both AES key handles and proof.");
-      }
-
-      // 5. Submit to chain
-      setSaveMsg("Submitting to blockchain…");
-      const { request } = await publicClient.simulateContract({
-        address: REGISTRY_ADDRESS,
-        abi: REGISTRY_ABI,
-        functionName: "updateEnvironment",
-        args: [projectId, normalizedEnv, encHigh, encLow, inputProof, cid, currentVersion],
-        account: address,
-      });
-      await publicClient.waitForTransactionReceipt({
-        hash: await walletClient.writeContract(request),
-      });
-
-      if (membersToRegrant.length > 0) {
-        setSaveMsg(`Re-granting access to ${membersToRegrant.length} active member(s)…`);
-        await regrantMembersInBatches({
-          publicClient,
-          walletClient,
-          account: address,
-          registryAddress: REGISTRY_ADDRESS,
-          projectId,
-          envName: normalizedEnv,
-          members: membersToRegrant,
-        });
-      }
 
       await refetch();
       onUpdated?.();
 
-      // 6. Update local state
+      // Update local state
       setSecrets({ ...editedSecrets });
       setEditMode(false);
       setSaveMsg("");
