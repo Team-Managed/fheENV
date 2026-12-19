@@ -12,7 +12,8 @@ import {
   joinUint128ToAesKeyNode,
   splitAesKeyToUint128Node,
 } from "../lib/aes-node";
-import { fetchFromIPFSNode, uploadToIPFSNode } from "../lib/ipfs-node";
+import { fetchFromIPFSNode, unpinFromIPFSNode, uploadToIPFSNode } from "../lib/ipfs-node";
+import { unwrapBlobEnvelope } from "../lib/blob-envelope";
 import {
   getEnvironment,
   normalizeEnvName,
@@ -38,6 +39,7 @@ export interface RotateOptions {
   regrantOnly?: boolean;
   excludeMembers?: Address[];
   trigger?: AuditEvent["trigger"];
+  unpinPrevious?: boolean;
 }
 
 export async function rotateCommand(opts: RotateOptions = {}): Promise<RotationResult | void> {
@@ -106,6 +108,7 @@ export async function rotateCommand(opts: RotateOptions = {}): Promise<RotationR
             envName,
             envContent,
             excludeMembers: opts.excludeMembers,
+            unpinPrevious: opts.unpinPrevious ?? opts.trigger === "team_remove",
           },
           {
             getEnvironment: () => getEnvironment(registryAddress, projectId, envName, publicClient),
@@ -123,14 +126,16 @@ export async function rotateCommand(opts: RotateOptions = {}): Promise<RotationR
                 config.chainId,
               );
               const aesKey = joinUint128ToAesKeyNode(keyHigh, keyLow);
-              const encryptedBlob = await fetchFromIPFSNode(current.blobCid);
-              return aesDecryptNode(encryptedBlob, aesKey);
+              const rawBlob = await fetchFromIPFSNode(current.blobCid);
+              const { ciphertext } = unwrapBlobEnvelope(rawBlob);
+              return aesDecryptNode(ciphertext, aesKey);
             },
             getActiveMembers: getMembers,
             generateAesKey: generateAesKeyNode,
             encryptBlob: aesEncryptNode,
             splitKey: splitAesKeyToUint128Node,
             uploadBlob: (blob) => uploadToIPFSNode(blob, envName, storageCredential),
+            unpinBlob: (cid) => unpinFromIPFSNode(cid, storageCredential),
             encryptKeyPair: (high, low) =>
               fheEncryptUint128Pair(
                 fheClient,
@@ -175,6 +180,19 @@ export async function rotateCommand(opts: RotateOptions = {}): Promise<RotationR
             }`,
           ),
         );
+        if (result.unpinWarning) {
+          console.warn(chalk.yellow(`  Warning: ${result.unpinWarning}`));
+        }
+        if (opts.trigger === "team_remove" && result.secretKeyNames.length > 0) {
+          console.warn(
+            chalk.yellow(
+              "\n  Post-revoke checklist — rotate these upstream secret values at their providers:",
+            ),
+          );
+          for (const keyName of result.secretKeyNames) {
+            console.warn(chalk.yellow(`    - ${keyName}`));
+          }
+        }
         return result;
       },
     );

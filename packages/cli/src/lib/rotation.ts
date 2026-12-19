@@ -1,12 +1,7 @@
-<<<<<<< HEAD
 import type { Address, Hex } from "viem";
 import type { EncryptedKeyPair, EnvironmentData } from "./contracts-node";
-=======
-import type { Address } from "viem";
-import type { EnvironmentData, InEuint128 } from "./contracts-node";
 import { wrapBlobEnvelope } from "./blob-envelope";
 import { parseEnvNode } from "./env-parser-node";
->>>>>>> d83c75c (feat(cli): enforce atomic rotation, orphan GC, write-skew guard, and key checklist)
 
 export interface RotationInput {
   envName: string;
@@ -26,13 +21,8 @@ export interface RotationDependencies {
   encryptBlob(content: string, key: Buffer): string;
   splitKey(key: Buffer): [bigint, bigint];
   uploadBlob(blob: string): Promise<string>;
-<<<<<<< HEAD
-  encryptKeyPair(high: bigint, low: bigint): Promise<EncryptedKeyPair>;
-=======
   unpinBlob?(cid: string): Promise<void>;
-  encryptKeyHalf?(value: bigint): Promise<InEuint128>;
-  encryptKeyPair?(high: bigint, low: bigint): Promise<[InEuint128, InEuint128]>;
->>>>>>> d83c75c (feat(cli): enforce atomic rotation, orphan GC, write-skew guard, and key checklist)
+  encryptKeyPair(high: bigint, low: bigint): Promise<EncryptedKeyPair>;
   updateEnvironment(params: {
     inKeyHigh: Hex;
     inKeyLow: Hex;
@@ -141,7 +131,6 @@ export async function rotateEnvironment(
   const membersToRegrant = latestActiveMembers.filter(
     (member) => !excluded.has(member.toLowerCase()),
   );
->>>>>>> d83c75c (feat(cli): enforce atomic rotation, orphan GC, write-skew guard, and key checklist)
 
   const newVersion = current.version + 1n;
   try {
