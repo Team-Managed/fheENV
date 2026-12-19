@@ -113,7 +113,12 @@ export default function EnvironmentPage({ params }: Props) {
               onUpdated={() => setRefreshKey((k) => k + 1)}
             />
           </div>
-          <TeamManager projectId={projectId} envName={envName} refreshKey={refreshKey} />
+          <TeamManager
+            projectId={projectId}
+            envName={envName}
+            refreshKey={refreshKey}
+            onUpdated={() => setRefreshKey((k) => k + 1)}
+          />
         </div>
       )}
     </div>
