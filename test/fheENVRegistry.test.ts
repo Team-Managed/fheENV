@@ -24,18 +24,19 @@ describe("fheENVRegistry", function () {
   const AES_KEY_LOW = BigInt("0xfeedfacebadf00d123456789abcdef01");
   const BLOB_CID = "QmTestBlobCID123456789";
 
-  async function encryptAesKey() {
-    const [high, low] = await cofheClient
+  async function encryptAesKey(client: TestCofheClient = cofheClient) {
+    const [high, low, inputProof] = await client
       .encryptInputs([Encryptable.uint128(AES_KEY_HIGH), Encryptable.uint128(AES_KEY_LOW)])
+      .setConsumingContract(await registry.getAddress())
       .execute();
-    return { high, low };
+    return { high, low, inputProof };
   }
 
   /** Setup: create project 0 + push production env */
   async function setupWithEnv() {
     await registry.createProject("TestProject");
-    const { high, low } = await encryptAesKey();
-    await registry.updateEnvironment(0n, "production", high, low, BLOB_CID, 0n);
+    const { high, low, inputProof } = await encryptAesKey();
+    await registry.updateEnvironment(0n, "production", high, low, inputProof, BLOB_CID, 0n);
   }
 
   before(async function () {
@@ -83,8 +84,8 @@ describe("fheENVRegistry", function () {
 
   it("5. pushes an environment with version 0→1", async function () {
     await registry.createProject("MyProject");
-    const { high, low } = await encryptAesKey();
-    await registry.updateEnvironment(0n, "production", high, low, BLOB_CID, 0n);
+    const { high, low, inputProof } = await encryptAesKey();
+    await registry.updateEnvironment(0n, "production", high, low, inputProof, BLOB_CID, 0n);
     const [, , blobCid, version, updatedAt] = await registry.getEnvironment(0n, "production");
     expect(version).to.equal(1n);
     expect(blobCid).to.equal(BLOB_CID);
@@ -93,20 +94,22 @@ describe("fheENVRegistry", function () {
 
   it("6. rejects rotation with wrong expectedVersion", async function () {
     await registry.createProject("MyProject");
-    const { high: h1, low: l1 } = await encryptAesKey();
-    await registry.updateEnvironment(0n, "production", h1, l1, BLOB_CID, 0n);
+    const { high: h1, low: l1, inputProof: p1 } = await encryptAesKey();
+    await registry.updateEnvironment(0n, "production", h1, l1, p1, BLOB_CID, 0n);
     // Try to rotate with stale expectedVersion=0 — must fail
-    const { high: h2, low: l2 } = await encryptAesKey();
+    const { high: h2, low: l2, inputProof: p2 } = await encryptAesKey();
     await expect(
-      registry.updateEnvironment(0n, "production", h2, l2, BLOB_CID, 0n),
+      registry.updateEnvironment(0n, "production", h2, l2, p2, BLOB_CID, 0n),
     ).to.be.revertedWith("Version mismatch: concurrent rotation detected");
   });
 
   it("7. rejects non-owner pushing", async function () {
     await registry.createProject("MyProject");
-    const { high, low } = await encryptAesKey();
+    const { high, low, inputProof } = await encryptAesKey();
     await expect(
-      registry.connect(stranger).updateEnvironment(0n, "production", high, low, BLOB_CID, 0n),
+      registry
+        .connect(stranger)
+        .updateEnvironment(0n, "production", high, low, inputProof, BLOB_CID, 0n),
     ).to.be.revertedWith("Not a project owner");
   });
 
@@ -177,9 +180,9 @@ describe("fheENVRegistry", function () {
   });
 
   it("16. rejects operations on non-existent project", async function () {
-    const { high, low } = await encryptAesKey();
+    const { high, low, inputProof } = await encryptAesKey();
     await expect(
-      registry.updateEnvironment(99n, "production", high, low, BLOB_CID, 0n),
+      registry.updateEnvironment(99n, "production", high, low, inputProof, BLOB_CID, 0n),
     ).to.be.revertedWith("Project does not exist");
     await expect(registry.grantAccess(99n, "production", member.address)).to.be.revertedWith(
       "Project does not exist",
@@ -209,13 +212,14 @@ describe("fheENVRegistry", function () {
     await registry.addOwner(0n, member.address);
 
     // Encrypt inputs using member's own cofheClient (inputs are account-bound)
-    const [high, low] = await memberCofheClient
-      .encryptInputs([Encryptable.uint128(AES_KEY_HIGH), Encryptable.uint128(AES_KEY_LOW)])
-      .execute();
+    const { high, low, inputProof } = await encryptAesKey(memberCofheClient);
 
     // co-owner pushes env — must succeed
-    await expect(registry.connect(member).updateEnvironment(0n, "staging", high, low, BLOB_CID, 0n))
-      .to.not.be.reverted;
+    await expect(
+      registry
+        .connect(member)
+        .updateEnvironment(0n, "staging", high, low, inputProof, BLOB_CID, 0n),
+    ).to.not.be.reverted;
 
     // co-owner grants to stranger — must succeed
     await expect(registry.connect(member).grantAccess(0n, "staging", stranger.address)).to.not.be
@@ -246,18 +250,18 @@ describe("fheENVRegistry", function () {
 
   it("23. rejects empty blobCid", async function () {
     await registry.createProject("MyProject");
-    const { high, low } = await encryptAesKey();
+    const { high, low, inputProof } = await encryptAesKey();
     await expect(
-      registry.updateEnvironment(0n, "production", high, low, "", 0n),
+      registry.updateEnvironment(0n, "production", high, low, inputProof, "", 0n),
     ).to.be.revertedWith("Invalid blobCid");
   });
 
   it("24. rejects blobCid longer than 128 chars", async function () {
     await registry.createProject("MyProject");
-    const { high, low } = await encryptAesKey();
+    const { high, low, inputProof } = await encryptAesKey();
     const longCid = "Q".repeat(129);
     await expect(
-      registry.updateEnvironment(0n, "production", high, low, longCid, 0n),
+      registry.updateEnvironment(0n, "production", high, low, inputProof, longCid, 0n),
     ).to.be.revertedWith("Invalid blobCid");
   });
 
@@ -306,23 +310,23 @@ describe("fheENVRegistry", function () {
     await registry.createProject("project-A");
     await registry.connect(member).createProject("project-B"); // member owns project 1
 
-    const { high, low } = await encryptAesKey();
+    const { high, low, inputProof } = await encryptAesKey();
     // owner can push to project 0
-    await registry.updateEnvironment(0n, "production", high, low, BLOB_CID, 0n);
+    await registry.updateEnvironment(0n, "production", high, low, inputProof, BLOB_CID, 0n);
     // owner cannot push to project 1 (member owns it)
-    const { high: h2, low: l2 } = await encryptAesKey();
+    const { high: h2, low: l2, inputProof: p2 } = await encryptAesKey();
     await expect(
-      registry.updateEnvironment(1n, "production", h2, l2, BLOB_CID, 0n),
+      registry.updateEnvironment(1n, "production", h2, l2, p2, BLOB_CID, 0n),
     ).to.be.revertedWith("Not a project owner");
   });
 
   it("31. multiple environments in the same project are independent", async function () {
     await registry.createProject("MyProject");
-    const { high: hD, low: lD } = await encryptAesKey();
-    const { high: hP, low: lP } = await encryptAesKey();
+    const { high: hD, low: lD, inputProof: pD } = await encryptAesKey();
+    const { high: hP, low: lP, inputProof: pP } = await encryptAesKey();
 
-    await registry.updateEnvironment(0n, "development", hD, lD, "QmDevCID", 0n);
-    await registry.updateEnvironment(0n, "production", hP, lP, "QmProdCID", 0n);
+    await registry.updateEnvironment(0n, "development", hD, lD, pD, "QmDevCID", 0n);
+    await registry.updateEnvironment(0n, "production", hP, lP, pP, "QmProdCID", 0n);
 
     const [, , devCid, devVer] = await registry.getEnvironment(0n, "development");
     const [, , prodCid, prodVer] = await registry.getEnvironment(0n, "production");
@@ -350,8 +354,8 @@ describe("fheENVRegistry", function () {
   it("33. version increments correctly through multiple rotations", async function () {
     await registry.createProject("MyProject");
     for (let v = 0n; v < 3n; v++) {
-      const { high, low } = await encryptAesKey();
-      await registry.updateEnvironment(0n, "production", high, low, BLOB_CID, v);
+      const { high, low, inputProof } = await encryptAesKey();
+      await registry.updateEnvironment(0n, "production", high, low, inputProof, BLOB_CID, v);
     }
     const [, , , version] = await registry.getEnvironment(0n, "production");
     expect(version).to.equal(3n);
@@ -361,11 +365,11 @@ describe("fheENVRegistry", function () {
     // The contract hashes the raw name — 'Production' and 'production' are different envs.
     // This is by design: the CLI normalises to lowercase before calling the contract.
     await registry.createProject("MyProject");
-    const { high: h1, low: l1 } = await encryptAesKey();
-    const { high: h2, low: l2 } = await encryptAesKey();
+    const { high: h1, low: l1, inputProof: p1 } = await encryptAesKey();
+    const { high: h2, low: l2, inputProof: p2 } = await encryptAesKey();
 
-    await registry.updateEnvironment(0n, "production", h1, l1, "QmLower", 0n);
-    await registry.updateEnvironment(0n, "Production", h2, l2, "QmUpper", 0n);
+    await registry.updateEnvironment(0n, "production", h1, l1, p1, "QmLower", 0n);
+    await registry.updateEnvironment(0n, "Production", h2, l2, p2, "QmUpper", 0n);
 
     const [, , cidLower] = await registry.getEnvironment(0n, "production");
     const [, , cidUpper] = await registry.getEnvironment(0n, "Production");
@@ -390,8 +394,8 @@ describe("fheENVRegistry", function () {
 
   it("37. upgrades to different bytecode and preserves state plus FHE access", async function () {
     await registry.createProject("pre-upgrade-project");
-    const { high, low } = await encryptAesKey();
-    await registry.updateEnvironment(0n, "production", high, low, BLOB_CID, 0n);
+    const { high, low, inputProof } = await encryptAesKey();
+    await registry.updateEnvironment(0n, "production", high, low, inputProof, BLOB_CID, 0n);
     await registry.grantAccess(0n, "production", member.address);
 
     const proxyAddress = await registry.getAddress();
@@ -516,9 +520,9 @@ describe("fheENVRegistry", function () {
 
   it("48. updateEnvironment grants membership and emits AccessGranted for new uploader", async function () {
     await registry.createProject("MyProject");
-    const { high, low } = await encryptAesKey();
+    const { high, low, inputProof } = await encryptAesKey();
 
-    await expect(registry.updateEnvironment(0n, "production", high, low, BLOB_CID, 0n))
+    await expect(registry.updateEnvironment(0n, "production", high, low, inputProof, BLOB_CID, 0n))
       .to.emit(registry, "AccessGranted")
       .withArgs(0n, await registry.envNameToHash("production"), owner.address);
 
@@ -527,13 +531,12 @@ describe("fheENVRegistry", function () {
 
   it("49. updateEnvironment does not emit duplicate AccessGranted on subsequent updates by same owner", async function () {
     await registry.createProject("MyProject");
-    const { high: h1, low: l1 } = await encryptAesKey();
-    await registry.updateEnvironment(0n, "production", h1, l1, BLOB_CID, 0n);
+    const { high: h1, low: l1, inputProof: p1 } = await encryptAesKey();
+    await registry.updateEnvironment(0n, "production", h1, l1, p1, BLOB_CID, 0n);
 
-    const { high: h2, low: l2 } = await encryptAesKey();
-    await expect(registry.updateEnvironment(0n, "production", h2, l2, BLOB_CID, 1n)).to.not.emit(
-      registry,
-      "AccessGranted",
-    );
+    const { high: h2, low: l2, inputProof: p2 } = await encryptAesKey();
+    await expect(
+      registry.updateEnvironment(0n, "production", h2, l2, p2, BLOB_CID, 1n),
+    ).to.not.emit(registry, "AccessGranted");
   });
 });
