@@ -181,8 +181,9 @@ contract fheENVRegistry is Initializable, OwnableUpgradeable, UUPSUpgradeable {
     function updateEnvironment(
         uint256 projectId,
         string calldata envName,
-        InEuint128 calldata inKeyHigh,
-        InEuint128 calldata inKeyLow,
+        externalEuint128 inKeyHigh,
+        externalEuint128 inKeyLow,
+        bytes calldata inputProof,
         string calldata blobCid,
         uint256 expectedVersion
     ) external projectExists(projectId) onlyProjectOwner(projectId) {
@@ -192,25 +193,35 @@ contract fheENVRegistry is Initializable, OwnableUpgradeable, UUPSUpgradeable {
         require(env.version == expectedVersion, "Version mismatch: concurrent rotation detected");
         require(bytes(blobCid).length > 0 && bytes(blobCid).length <= 128, "Invalid blobCid");
 
-        euint128 keyHigh = FHE.asEuint128(inKeyHigh);
-        euint128 keyLow  = FHE.asEuint128(inKeyLow);
+        euint128[] memory keys = _verifyKeyPair(inKeyHigh, inKeyLow, inputProof);
 
         // Effects — write state before FHE interactions (CEI pattern)
-        env.aesKeyHigh  = keyHigh;
-        env.aesKeyLow   = keyLow;
+        env.aesKeyHigh  = keys[0];
+        env.aesKeyLow   = keys[1];
         env.blobCid     = blobCid;
         env.version     = expectedVersion + 1;
         env.updatedAt   = block.timestamp;
         env.initialized = true;
 
         // Interactions — FHE permission grants after state is committed
-        FHE.allowThis(keyHigh);
-        FHE.allowThis(keyLow);
-        FHE.allow(keyHigh, msg.sender);
-        FHE.allow(keyLow, msg.sender);
+        FHE.allowThis(keys[0]);
+        FHE.allowThis(keys[1]);
+        FHE.allow(keys[0], msg.sender);
+        FHE.allow(keys[1], msg.sender);
 
         emit EnvironmentUpdated(projectId, envHash, blobCid, env.version);
         _recordUploaderAccess(projectId, envHash, msg.sender);
+    }
+
+    function _verifyKeyPair(
+        externalEuint128 inKeyHigh,
+        externalEuint128 inKeyLow,
+        bytes calldata inputProof
+    ) internal returns (euint128[] memory) {
+        externalEuint128[] memory inputs = new externalEuint128[](2);
+        inputs[0] = inKeyHigh;
+        inputs[1] = inKeyLow;
+        return FHE.asEuint128s(inputs, inputProof);
     }
 
     function _recordUploaderAccess(uint256 projectId, bytes32 envHash, address uploader) internal {
