@@ -9,7 +9,7 @@ import {
   type SnapshotRotationResult,
 } from "@/lib/env-rotation";
 import { fetchFromIPFS } from "@/lib/ipfs";
-import { REGISTRY_ABI, REGISTRY_ADDRESS, REGISTRY_DEPLOY_BLOCK } from "@/lib/contracts";
+import { CHAIN_ID, REGISTRY_ABI, REGISTRY_ADDRESS, REGISTRY_DEPLOY_BLOCK } from "@/lib/contracts";
 import { fetchActiveMembersFromLogs, normalizeEnvName, type ChunkedLogClient } from "@/lib/logs";
 import { Users, Loader2, AlertTriangle, ShieldCheck } from "lucide-react";
 import { isAddress, type Address } from "viem";
@@ -233,13 +233,13 @@ export function TeamManager({ projectId, envName, refreshKey = 0, onUpdated }: P
       walletClient as unknown as Parameters<typeof cofheClient.connect>[1],
     );
 
-    onProgress("Creating FHE permit…");
-    await cofheClient.permits.getOrCreateSelfPermit();
+    onProgress("Creating FHE access control permission…");
+    await cofheClient.acp.getOrCreateSelfACP(CHAIN_ID);
 
     onProgress("Decrypting AES key halves…");
     const [highDecrypted, lowDecrypted] = await Promise.all([
-      cofheClient.decryptForView(aesKeyHighHandle, FheTypes.Uint128).withPermit().execute(),
-      cofheClient.decryptForView(aesKeyLowHandle, FheTypes.Uint128).withPermit().execute(),
+      cofheClient.decryptForView(aesKeyHighHandle, FheTypes.Uint128).withACP().execute(),
+      cofheClient.decryptForView(aesKeyLowHandle, FheTypes.Uint128).withACP().execute(),
     ]);
 
     onProgress("Fetching & verifying encrypted blob from IPFS…");

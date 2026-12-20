@@ -102,21 +102,20 @@ export async function rotateAndCommitEnv(
     await cofheClient.connect(publicClient, walletClient);
     const [keyHigh, keyLow] = splitAesKeyToUint128(aesKey);
 
-    const [encHigh, encLow] = await cofheClient
+    const [encHigh, encLow, inputProof] = await cofheClient
       .encryptInputs([Encryptable.uint128(keyHigh), Encryptable.uint128(keyLow)])
+      .setConsumingContract(REGISTRY_ADDRESS)
       .execute();
-    if (!encHigh || !encLow) {
-      throw new Error("CoFHE encryption did not return both AES key ciphertexts.");
+    if (!encHigh || !encLow || !inputProof) {
+      throw new Error("CoFHE encryption did not return both AES key handles and proof.");
     }
-    const inKeyHigh = { ...encHigh, signature: encHigh.signature as `0x${string}` };
-    const inKeyLow = { ...encLow, signature: encLow.signature as `0x${string}` };
 
     onProgress?.("Submitting updateEnvironment transaction…");
     const { request } = await publicClient.simulateContract({
       address: REGISTRY_ADDRESS,
       abi: REGISTRY_ABI,
       functionName: "updateEnvironment",
-      args: [projectId, normalizedEnv, inKeyHigh, inKeyLow, newCid, currentVersion],
+      args: [projectId, normalizedEnv, encHigh, encLow, inputProof, newCid, currentVersion],
       account: address,
     });
     const txHash = await walletClient.writeContract(request);

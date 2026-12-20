@@ -218,7 +218,7 @@ describe("push service", function () {
         workingDependencies({
           getEnvironment: async () => ({ version: 1n, blobCid: "bafy-prev" }),
           uploadBlob: async () => "bafy-orphan",
-          encryptKeyHalf: async () => {
+          encryptKeyPair: async () => {
             throw new Error("ZK proof verification failed");
           },
           unpinBlob: async (cid) => {

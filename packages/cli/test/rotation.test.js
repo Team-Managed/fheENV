@@ -306,7 +306,7 @@ describe("rotation service", function () {
       rotateEnvironment(
         input({ unpinPrevious: true }),
         workingDependencies({
-          encryptKeyHalf: async () => {
+          encryptKeyPair: async () => {
             throw new Error("ZK proof verification failed");
           },
           unpinBlob: async (cid) => {
