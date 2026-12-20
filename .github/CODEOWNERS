@@ -10,14 +10,14 @@
 
 # Smart contract — extra care required
 
-fheenv/contracts/** @kunalshah017 @tyraakj
-fheenv/test/** @kunalshah017 @tyraakj
-fheenv/scripts/** @kunalshah017 @tyraakj
+contracts/** @kunalshah017 @tyraakj
+test/** @kunalshah017 @tyraakj
+scripts/** @kunalshah017 @tyraakj
 
 # CLI — security-sensitive
 
-fheenv/cli/src/lib/** @kunalshah017 @tyraakj
-fheenv/cli/src/commands/** @kunalshah017 @tyraakj
+packages/cli/src/lib/** @kunalshah017 @tyraakj
+packages/cli/src/commands/** @kunalshah017 @tyraakj
 
 # GitHub Actions workflows
 
@@ -25,4 +25,4 @@ fheenv/cli/src/commands/** @kunalshah017 @tyraakj
 
 # Docs
 
-fheenv/frontend/content/docs/** @kunalshah017 @tyraakj
+apps/web/content/docs/** @kunalshah017 @tyraakj

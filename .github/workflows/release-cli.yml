@@ -21,6 +21,11 @@ jobs:
             artifact: fheenv-linux-x64
             binary: fheenv-linux-x64
 
+          - os: ubuntu-24.04-arm
+            pkg_target: node22-linux-arm64
+            artifact: fheenv-linux-arm64
+            binary: fheenv-linux-arm64
+
           # ── macOS (both arm64 + x64 cross-compiled on the same fast runner) ──
           # @yao-pkg/pkg supports cross-compilation, so we never need macos-13.
           - os: macos-latest
@@ -28,7 +33,7 @@ jobs:
             artifact: fheenv-macos-arm64
             binary: fheenv-macos-arm64
 
-          - os: macos-latest
+          - os: macos-15-intel
             pkg_target: node22-macos-x64
             artifact: fheenv-macos-x64
             binary: fheenv-macos-x64
@@ -45,8 +50,6 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: latest
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -54,16 +57,15 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        working-directory: fheenv/cli
         run: pnpm install --frozen-lockfile
 
       - name: Build TypeScript
-        working-directory: fheenv/cli
+        working-directory: packages/cli
         run: pnpm run build
 
       - name: Bundle into standalone binary (Linux / macOS)
         if: runner.os != 'Windows'
-        working-directory: fheenv/cli
+        working-directory: packages/cli
         run: |
           npx @yao-pkg/pkg dist/index.js \
             --target ${{ matrix.pkg_target }} \
@@ -71,18 +73,34 @@ jobs:
 
       - name: Bundle into standalone binary (Windows)
         if: runner.os == 'Windows'
-        working-directory: fheenv/cli
+        working-directory: packages/cli
         shell: pwsh
         run: |
           npx @yao-pkg/pkg dist/index.js `
             --target ${{ matrix.pkg_target }} `
             --output ${{ matrix.binary }}
 
+      - name: Smoke test binary (Linux / macOS)
+        if: runner.os != 'Windows'
+        working-directory: packages/cli
+        run: |
+          chmod +x ${{ matrix.binary }}
+          ./${{ matrix.binary }} --version
+          ./${{ matrix.binary }} --help >/dev/null
+
+      - name: Smoke test binary (Windows)
+        if: runner.os == 'Windows'
+        working-directory: packages/cli
+        shell: pwsh
+        run: |
+          .\${{ matrix.binary }} --version
+          .\${{ matrix.binary }} --help | Out-Null
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: fheenv/cli/${{ matrix.binary }}
+          path: packages/cli/${{ matrix.binary }}
 
   release:
     name: Create GitHub Release
@@ -102,10 +120,12 @@ jobs:
         run: |
           mkdir -p dist/release
           cp dist/fheenv-linux-x64/fheenv-linux-x64         dist/release/fheenv-linux-x64
+          cp dist/fheenv-linux-arm64/fheenv-linux-arm64     dist/release/fheenv-linux-arm64
           cp dist/fheenv-macos-arm64/fheenv-macos-arm64     dist/release/fheenv-macos-arm64
           cp dist/fheenv-macos-x64/fheenv-macos-x64         dist/release/fheenv-macos-x64
           cp dist/fheenv-windows-x64/fheenv-windows-x64.exe dist/release/fheenv-windows-x64.exe
-          chmod +x dist/release/fheenv-linux-x64 dist/release/fheenv-macos-arm64 dist/release/fheenv-macos-x64
+          chmod +x dist/release/fheenv-linux-x64 dist/release/fheenv-linux-arm64 dist/release/fheenv-macos-arm64 dist/release/fheenv-macos-x64
+          (cd dist/release && sha256sum fheenv-* > SHA256SUMS)
 
       - name: Create release
         uses: softprops/action-gh-release@v2
@@ -151,13 +171,16 @@ jobs:
             | macOS — Apple Silicon (M1/M2/M3/M4) | `fheenv-macos-arm64` |
             | macOS — Intel | `fheenv-macos-x64` |
             | Linux x64 | `fheenv-linux-x64` |
+            | Linux ARM64 | `fheenv-linux-arm64` |
             | Windows x64 | `fheenv-windows-x64.exe` |
 
             See the [README](https://github.com/${{ github.repository }}#installation) for full installation instructions.
           files: |
             dist/release/fheenv-linux-x64
+            dist/release/fheenv-linux-arm64
             dist/release/fheenv-macos-arm64
             dist/release/fheenv-macos-x64
             dist/release/fheenv-windows-x64.exe
+            dist/release/SHA256SUMS
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}

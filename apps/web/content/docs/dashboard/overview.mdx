@@ -1,0 +1,40 @@
+---
+title: Dashboard Overview
+description: Create projects, manage encrypted environments, and export on-chain audit evidence
+---
+
+# Web Dashboard
+
+The fheENV dashboard at [fheenv.vercel.app](https://fheenv.vercel.app) provides a wallet-connected
+workspace for managing projects, encrypted environments, team permissions, and on-chain audit
+evidence.
+
+## Features
+
+- **Create projects** on-chain and switch between owned projects
+- **Environment workspaces** (`/project/[id]/env/[env]`) for `production`, `staging`, `development`,
+  or any custom environment name
+- **In-browser secret editing** (`SecretsTable` & `PushEnvForm`) — AES-256-GCM encryption and
+  decryption happen locally in your browser; updating an existing environment automatically
+  preserves access for active team members
+- **Authenticated IPFS uploads** — `/api/ipfs` requires a fresh EIP-191 wallet signature bound to
+  the project ID, environment, and payload SHA-256, verified against on-chain project ownership
+- **Team access manager** — inspect active members, grant/batch-grant addresses, revoke access, or
+  remove co-owners
+- **On-chain audit trail & CSV export** — queries bounded RPC event chunks for `ProjectCreated`,
+  `EnvironmentUpdated`, `AccessGranted`, `AccessRevoked`, `OwnerAdded`, `OwnerRemoved`, and
+  `ProjectOwnershipTransferred`
+
+## Connect Wallet
+
+Click "Connect Wallet" and approve with MetaMask, Coinbase Wallet, or any injected EVM wallet. The
+dashboard operates on **Ethereum Sepolia** testnet (`NEXT_PUBLIC_CHAIN_ID`).
+
+If you're on the wrong network, the app will prompt you to switch.
+
+## Project List & Audit Evidence
+
+After connecting, `/dashboard` reconstructs your owned projects from bounded registry logs starting
+at `NEXT_PUBLIC_REGISTRY_DEPLOY_BLOCK`. Project pages display environment status cards and the
+on-chain audit log; CSV exports include only on-chain events and transaction senders, and do not
+infer local `pull` or `run` activity or off-chain IPFS unpinning.

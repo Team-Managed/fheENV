@@ -1,12 +1,12 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="fheenv/frontend/public/brand/logo-full.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="fheenv/frontend/public/brand/logo-full-light.svg" />
-    <img src="fheenv/frontend/public/brand/logo-full.svg" alt="fheENV" width="380" />
+    <source media="(prefers-color-scheme: dark)" srcset="apps/web/public/brand/logo-full.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="apps/web/public/brand/logo-full-light.svg" />
+    <img src="apps/web/public/brand/logo-full.svg" alt="fheENV" width="320" />
   </picture>
   <br /><br />
   <p><strong>Your .env, encrypted. Not even us.</strong></p>
-  <p>Zero-trust secrets management powered by Fully Homomorphic Encryption on Fhenix.</p>
+  <p>Zero-trust, threshold-encrypted secret custody with a verifiable on-chain audit trail on Fhenix CoFHE.</p>
   <br />
   <a href="https://fheenv.vercel.app"><img src="https://img.shields.io/badge/Web%20App-fheenv.vercel.app-2DD4BF?style=flat-square&logo=vercel&logoColor=white" alt="Web App" /></a>
   <a href="https://fheenv.vercel.app/docs"><img src="https://img.shields.io/badge/Docs-fheenv.vercel.app/docs-0EA5E9?style=flat-square" alt="Docs" /></a>
@@ -20,8 +20,8 @@
 
 > **Your .env, encrypted. Not even us.**
 
-Zero-trust secrets management powered by Fully Homomorphic Encryption on Fhenix.  
-Secrets are AES-256 encrypted on your device. The AES key is stored on-chain as two FHE ciphertexts — the server (or anyone else) is **mathematically** incapable of reading them.
+Zero-trust, threshold-encrypted secret custody powered by Fhenix CoFHE.  
+Secrets are AES-256-GCM encrypted on your device before upload, and the AES key is stored on-chain as two `euint128` FHE ciphertexts — no single server or node operator can read them. Access requires an on-chain `FHE.allow` grant and an Ethereum wallet permit signature (`secp256k1` ECDSA).
 
 ---
 
@@ -69,8 +69,8 @@ curl -fsSL https://raw.githubusercontent.com/Team-Managed/fheENV/main/install.sh
 The script:
 
 1. Detects your OS and CPU architecture
-2. Downloads the latest `fheenv` binary from the [GitHub Releases](https://github.com/Team-Managed/fheENV/releases/latest) page
-3. Installs the binary to `~/.fheenv/bin/`
+2. Downloads the latest `fheenv` binary and `SHA256SUMS` from [GitHub Releases](https://github.com/Team-Managed/fheENV/releases/latest)
+3. Verifies the SHA-256 checksum before installing the binary to `~/.fheenv/bin/`
 4. Appends the following to `~/.bashrc`, `~/.zshrc`, and `~/.bash_profile` (whichever exist):
 
 ```bash
@@ -101,8 +101,8 @@ irm https://raw.githubusercontent.com/Team-Managed/fheENV/main/install.ps1 | iex
 
 The script:
 
-1. Downloads the latest `fheenv-windows.exe` from the [GitHub Releases](https://github.com/Team-Managed/fheENV/releases/latest) page
-2. Installs the binary to `%USERPROFILE%\.fheenv\bin\fheenv.exe`
+1. Downloads the latest `fheenv-windows-x64.exe` and `SHA256SUMS` from [GitHub Releases](https://github.com/Team-Managed/fheENV/releases/latest)
+2. Verifies the SHA-256 checksum before installing the binary to `%USERPROFILE%\.fheenv\bin\fheenv.exe`
 3. Permanently adds `%USERPROFILE%\.fheenv\bin` to your **User PATH** (no admin rights needed for PATH update)
 
 Open a **new** terminal and verify:
@@ -116,22 +116,24 @@ fheenv --version
 ### Option B — Manual download
 
 1. Go to the [latest release](https://github.com/Team-Managed/fheENV/releases/latest)
-2. Download the binary for your platform:
+2. Download the binary (and verify against `SHA256SUMS`) for your platform:
 
-   | Platform                      | File                 |
-   | ----------------------------- | -------------------- |
-   | macOS (Intel + Apple Silicon) | `fheenv-macos`       |
-   | Linux x64                     | `fheenv-linux`       |
-   | Windows x64                   | `fheenv-windows.exe` |
+   | Platform              | File                     |
+   | --------------------- | ------------------------ |
+   | macOS (Apple Silicon) | `fheenv-macos-arm64`     |
+   | macOS (Intel)         | `fheenv-macos-x64`       |
+   | Linux x64             | `fheenv-linux-x64`       |
+   | Linux ARM64           | `fheenv-linux-arm64`     |
+   | Windows x64           | `fheenv-windows-x64.exe` |
 
 3. Make it executable and move it to a directory on your PATH:
 
 **macOS / Linux:**
 
 ```bash
-chmod +x fheenv-macos          # or fheenv-linux
+chmod +x fheenv-macos-arm64          # or your platform binary
 mkdir -p ~/.fheenv/bin
-mv fheenv-macos ~/.fheenv/bin/fheenv
+mv fheenv-macos-arm64 ~/.fheenv/bin/fheenv
 
 # Add to PATH — add this line to your ~/.zshrc or ~/.bashrc
 echo 'export PATH="$HOME/.fheenv/bin:$PATH"' >> ~/.zshrc
@@ -143,7 +145,7 @@ source ~/.zshrc
 ```powershell
 $dir = "$env:USERPROFILE\.fheenv\bin"
 New-Item -ItemType Directory -Force -Path $dir
-Move-Item fheenv-windows.exe "$dir\fheenv.exe"
+Move-Item fheenv-windows-x64.exe "$dir\fheenv.exe"
 
 # Add to User PATH permanently
 $current = [Environment]::GetEnvironmentVariable("PATH", "User")
@@ -160,10 +162,10 @@ $env:PATH = "$env:PATH;$dir"
 
 ```bash
 git clone https://github.com/Team-Managed/fheENV.git
-cd fheENV/fheenv/cli
-pnpm install        # or npm install
-pnpm run build      # compiles TypeScript → dist/
-npm link            # makes `fheenv` available globally
+cd fheENV
+pnpm install --frozen-lockfile
+pnpm run build:cli  # compiles TypeScript → packages/cli/dist/
+cd packages/cli && npm link  # makes `fheenv` available globally
 ```
 
 ---
@@ -243,7 +245,7 @@ WalletConnect and Ledger display and verify the selected address before the
 configuration is written. AWS uses its default SDK credential chain. External
 providers are selected with an absolute executable path in
 `FHEENV_EXTERNAL_SIGNER_<PROVIDER>`. See the
-[CLI command reference](./fheenv/frontend/content/docs/cli/commands.mdx) for
+[CLI command reference](./apps/web/content/docs/cli/commands.mdx) for
 trust boundaries and recovery.
 
 ---
@@ -288,8 +290,9 @@ What happens step-by-step:
 3. Encrypts the entire `.env` content with AES-256-GCM (output: encrypted blob)
 4. Uploads the encrypted blob to IPFS via Pinata — gets back a CID
 5. Splits the AES key into two 128-bit halves
-6. FHE-encrypts both halves via the Fhenix Threshold Network (ZK proof generated locally)
+6. FHE-encrypts both halves in a single batched Threshold Network call (ZK proof generated locally)
 7. Submits `updateEnvironment(projectId, envName, encHigh, encLow, cid, version)` to Sepolia
+8. Automatically re-grants `FHE.allow` on the new handles to all existing active members (`version > 0`) so teammates and CI runners are never locked out by an update
 
 | Flag                | Default      | Description           |
 | ------------------- | ------------ | --------------------- |
@@ -316,7 +319,7 @@ fheenv pull --env staging --output .env.staging.local
 
 #### `fheenv run`
 
-Decrypt secrets and inject them directly into a child process — **nothing written to disk**.
+Decrypt secrets and inject them directly into a child process — **nothing written to disk**. Closes the signer session before spawning the child and forwards `SIGINT`, `SIGTERM`, and `SIGHUP` for graceful shutdowns. Optional custom IPFS gateway via `FHEENV_IPFS_GATEWAY`.
 
 ```bash
 fheenv run -- node server.js
@@ -347,9 +350,10 @@ fheenv team add --member 0xTeammateAddress --env production
 
 #### `fheenv team remove`
 
-Revoke a teammate and rotate the environment key by default.
+Revoke a teammate and rotate the environment key by default. If `--file` is omitted, fheENV decrypts the current environment in memory and re-encrypts it with a fresh AES key without writing plaintext to disk.
 
 ```bash
+fheenv team remove --member 0xTeammateAddress --env production
 fheenv team remove --member 0xTeammateAddress --env production --file .env
 ```
 
@@ -357,41 +361,42 @@ The command exits non-zero if revocation succeeds but rotation or member
 regrant fails. `--no-rotate` is an explicit exception: the removed member can
 still decrypt the current ciphertext handles until a later rotation.
 
-| Flag                     | Default      | Description                |
-| ------------------------ | ------------ | -------------------------- |
-| `-m, --member <address>` | required     | Ethereum address to revoke |
-| `-e, --env <name>`       | `production` | Environment                |
-| `-f, --file <path>`      | `.env`       | Plaintext source to rotate |
-| `--no-rotate`            | disabled     | Explicitly skip rotation   |
+| Flag                     | Default      | Description                            |
+| ------------------------ | ------------ | -------------------------------------- |
+| `-m, --member <address>` | required     | Ethereum address to revoke             |
+| `-e, --env <name>`       | `production` | Environment                            |
+| `-f, --file <path>`      | in-memory    | Optional local `.env` source to rotate |
+| `--no-rotate`            | disabled     | Explicitly skip rotation               |
 
 ---
 
 #### `fheenv rotate`
 
-Re-encrypt the environment with a brand new AES key and re-grant access to all current members.
+Re-encrypt the environment with a brand new AES key and re-grant access to all current members. By default (`--file` omitted), rotates directly in memory from the current on-chain/IPFS ciphertext.
 
 ```bash
 fheenv rotate
 fheenv rotate --env staging
+fheenv rotate --env staging --file .env.staging
 ```
 
 What happens step-by-step:
 
-1. Reads the current environment version from chain (optimistic lock)
-2. Scans all `AccessGranted` / `AccessRevoked` chain events to build the current active member list
-3. Generates a fresh AES-256 key
-4. Re-encrypts your local `.env` file with the new key
+1. Reads the current environment version and ciphertext handles from chain (optimistic lock)
+2. Scans `AccessGranted` / `AccessRevoked` chain events (chunked pagination) to build the current active member list
+3. Decrypts the current `.env` in memory (or reads `--file <path>` if provided)
+4. Generates a fresh AES-256 key and re-encrypts the payload
 5. Uploads the new encrypted blob to IPFS
-6. FHE-encrypts the new key halves and submits to chain — old ciphertext handles are abandoned
+6. FHE-encrypts both new key halves in one batch and submits to chain — old ciphertext handles are abandoned
 7. Calls `batchGrantAccess` to re-issue FHE permits to all active members on the new handles
 
 After rotation, any removed members' old FHE permits are worthless.
 
-| Flag                | Default      | Description                   |
-| ------------------- | ------------ | ----------------------------- |
-| `-e, --env <name>`  | `production` | Environment to rotate         |
-| `-f, --file <path>` | `.env`       | Local .env file to re-encrypt |
-| `--regrant-only`    | disabled     | Recover member grants only    |
+| Flag                | Default      | Description                              |
+| ------------------- | ------------ | ---------------------------------------- |
+| `-e, --env <name>`  | `production` | Environment to rotate                    |
+| `-f, --file <path>` | in-memory    | Optional local `.env` file to re-encrypt |
+| `--regrant-only`    | disabled     | Recover member grants only               |
 
 ---
 
@@ -450,8 +455,8 @@ fheenv run --env production -- node index.js
 
 # ── Day 4: Someone leaves the team ────────────────────────────────────────────
 
-fheenv team remove --member 0xFormerTeammate --env production --file .env
-# → Revokes and rotates. Any partial failure exits non-zero with recovery guidance.
+fheenv team remove --member 0xFormerTeammate --env production
+# → Revokes and rotates in memory (or pass --file .env). Exits non-zero with recovery guidance on partial failure.
 
 # ── CI/CD: organization-managed signing ───────────────────────────────────────
 
@@ -465,13 +470,13 @@ fheenv run --env production -- npm start
 
 ## Web Dashboard
 
-The web UI at [fheenv.vercel.app](https://fheenv.vercel.app) provides the same functionality as the CLI with a visual interface:
+The web UI at [fheenv.vercel.app](https://fheenv.vercel.app) provides visual management alongside the CLI:
 
 - Create projects on-chain
-- Push/pull encrypted environments
-- View & edit secrets (decrypted in-browser)
-- Manage team access (grant/revoke)
-- Audit log of all on-chain events
+- Open `production`, `staging`, `development`, or custom environments (`/project/[id]/env/[env]`)
+- Push/pull/edit secrets (AES-256-GCM encrypted in-browser; `/api/ipfs` requires a project owner's EIP-191 signature, replay nonce, 256 KB limit, and rate limit)
+- View active members and grant/revoke team access
+- Export chunked on-chain audit evidence (including `OwnerRemoved` & `ProjectOwnershipTransferred`) as CSV
 
 Connect any EVM wallet (MetaMask, Coinbase Wallet, etc.) on Sepolia to get started.
 
