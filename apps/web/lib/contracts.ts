@@ -1,7 +1,7 @@
 import { parseAbi, type Address } from "viem";
 
-// InEuint128 tuple: (uint256 ctHash, uint8 securityZone, uint8 utype, bytes signature)
-// Matches compiled artifact: fheENVRegistry.json -> updateEnvironment inputs
+// externalEuint128 values are bytes32 handles verified with a single shared batch inputProof.
+// Matches compiled artifact: fheENVRegistry.json -> updateEnvironment inputs (@fhenixprotocol/cofhe-contracts 1.0.0)
 //
 // parseAbi converts human-readable strings to JSON ABI objects.
 // This is required because wagmi's useReadContract with the chainId parameter
@@ -11,7 +11,7 @@ export const REGISTRY_ABI = parseAbi([
   "function addOwner(uint256 projectId, address newOwner)",
   "function removeOwner(uint256 projectId, address ownerToRemove)",
   "function transferOwnership(uint256 projectId, address newOwner)",
-  "function updateEnvironment(uint256 projectId, string envName, (uint256 ctHash, uint8 securityZone, uint8 utype, bytes signature) inKeyHigh, (uint256 ctHash, uint8 securityZone, uint8 utype, bytes signature) inKeyLow, string blobCid, uint256 expectedVersion)",
+  "function updateEnvironment(uint256 projectId, string envName, bytes32 inKeyHigh, bytes32 inKeyLow, bytes inputProof, string blobCid, uint256 expectedVersion)",
   "function grantAccess(uint256 projectId, string envName, address member)",
   "function batchGrantAccess(uint256 projectId, string envName, address[] members)",
   "function revokeAccess(uint256 projectId, string envName, address member)",

@@ -83,25 +83,24 @@ export function PushEnvForm({ projectId, envName, onUpdated }: Props) {
 
       addLog("🔐 FHE-encrypting AES key (2x euint128)...");
       const [keyHigh, keyLow] = splitAesKeyToUint128(aesKey);
-      const [encHigh, encLow] = await cofheClient
+      const [encHigh, encLow, inputProof] = await cofheClient
         .encryptInputs([Encryptable.uint128(keyHigh), Encryptable.uint128(keyLow)])
+        .setConsumingContract(REGISTRY_ADDRESS)
         .onStep((step, ctx) => {
           if (ctx?.isStart) addLog(`   ⏳ ${step}...`);
           if (ctx?.isEnd) addLog(`   ✓ ${step} (${ctx.duration}ms)`);
         })
         .execute();
-      if (!encHigh || !encLow) {
-        throw new Error("CoFHE encryption did not return both AES key ciphertexts.");
+      if (!encHigh || !encLow || !inputProof) {
+        throw new Error("CoFHE encryption did not return both AES key handles and proof.");
       }
-      const inKeyHigh = { ...encHigh, signature: encHigh.signature as `0x${string}` };
-      const inKeyLow = { ...encLow, signature: encLow.signature as `0x${string}` };
 
       addLog("📝 Submitting to blockchain...");
       const { request } = await publicClient.simulateContract({
         address: REGISTRY_ADDRESS,
         abi: REGISTRY_ABI,
         functionName: "updateEnvironment",
-        args: [projectId, normalizedEnv, inKeyHigh, inKeyLow, cid, currentVersion],
+        args: [projectId, normalizedEnv, encHigh, encLow, inputProof, cid, currentVersion],
         account: address,
       });
       const hash = await walletClient.writeContract(request);

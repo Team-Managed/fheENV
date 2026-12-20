@@ -105,13 +105,13 @@ export function SecretsTable({ projectId, envName, refreshKey, onUpdated }: Prop
         publicClient as unknown as Parameters<typeof cofheClient.connect>[0],
         walletClient as unknown as Parameters<typeof cofheClient.connect>[1],
       );
-      setLoadingMsg("Creating FHE permit…");
-      await cofheClient.permits.getOrCreateSelfPermit();
+      setLoadingMsg("Creating FHE access control permission…");
+      await cofheClient.acp.getOrCreateSelfACP(CHAIN_ID);
       setLoadingMsg("Decrypting AES key halves via Threshold Network…");
       const [highDecrypted, lowDecrypted] = await Promise.all([
         cofheClient
           .decryptForView(aesKeyHighHandle, FheTypes.Uint128)
-          .withPermit()
+          .withACP()
           .onPoll((ctx) =>
             setLoadingMsg(
               `Threshold Network · attempt ${ctx.attemptIndex + 1} · ${Math.round(
@@ -120,7 +120,7 @@ export function SecretsTable({ projectId, envName, refreshKey, onUpdated }: Prop
             ),
           )
           .execute(),
-        cofheClient.decryptForView(aesKeyLowHandle, FheTypes.Uint128).withPermit().execute(),
+        cofheClient.decryptForView(aesKeyLowHandle, FheTypes.Uint128).withACP().execute(),
       ]);
       setLoadingMsg("Fetching encrypted blob from IPFS…");
       const encryptedBlob = await fetchFromIPFS(blobCid);
@@ -242,14 +242,13 @@ export function SecretsTable({ projectId, envName, refreshKey, onUpdated }: Prop
       await cofheClient.connect(publicClient, walletClient);
       const [keyHigh, keyLow] = splitAesKeyToUint128(aesKey);
 
-      const [encHigh, encLow] = await cofheClient
+      const [encHigh, encLow, inputProof] = await cofheClient
         .encryptInputs([Encryptable.uint128(keyHigh), Encryptable.uint128(keyLow)])
+        .setConsumingContract(REGISTRY_ADDRESS)
         .execute();
-      if (!encHigh || !encLow) {
-        throw new Error("CoFHE encryption did not return both AES key ciphertexts.");
+      if (!encHigh || !encLow || !inputProof) {
+        throw new Error("CoFHE encryption did not return both AES key handles and proof.");
       }
-      const inKeyHigh = { ...encHigh, signature: encHigh.signature as `0x${string}` };
-      const inKeyLow = { ...encLow, signature: encLow.signature as `0x${string}` };
 
       // 5. Submit to chain
       setSaveMsg("Submitting to blockchain…");
@@ -257,7 +256,7 @@ export function SecretsTable({ projectId, envName, refreshKey, onUpdated }: Prop
         address: REGISTRY_ADDRESS,
         abi: REGISTRY_ABI,
         functionName: "updateEnvironment",
-        args: [projectId, normalizedEnv, inKeyHigh, inKeyLow, cid, currentVersion],
+        args: [projectId, normalizedEnv, encHigh, encLow, inputProof, cid, currentVersion],
         account: address,
       });
       await publicClient.waitForTransactionReceipt({
