@@ -23,7 +23,11 @@ function workingDependencies(overrides = {}) {
     encryptBlob: () => "encrypted-blob",
     splitKey: () => [10n, 20n],
     uploadBlob: async () => "bafy-new",
-    encryptKeyHalf: async (value) => ({ value }),
+    encryptKeyPair: async () => ({
+      inKeyHigh: "0x000000000000000000000000000000000000000000000000000000000000000a",
+      inKeyLow: "0x0000000000000000000000000000000000000000000000000000000000000014",
+      inputProof: "0xaa",
+    }),
     updateEnvironment: async () => undefined,
     batchGrantAccess: async () => undefined,
     ...overrides,
