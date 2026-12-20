@@ -6,7 +6,8 @@ import { type Address, type Hex } from "viem";
 import { readProjectConfig, requireDeployedAtBlock } from "../lib/config";
 import { createCommandContext, withCommandContext } from "../lib/command-context";
 import { generateAesKeyNode, aesEncryptNode, splitAesKeyToUint128Node } from "../lib/aes-node";
-import { uploadToIPFSNode } from "../lib/ipfs-node";
+import { unpinFromIPFSNode, uploadToIPFSNode } from "../lib/ipfs-node";
+import { wrapBlobEnvelope } from "../lib/blob-envelope";
 import {
   batchGrantAccess,
   getActiveMembers,
@@ -23,21 +24,26 @@ import { captureAnalytics } from "../lib/analytics";
 export interface PushOptions {
   envFile?: string;
   envName?: string;
+  unpinPrevious?: boolean;
 }
 
 export interface PushInput {
   envName: string;
   envContent: string;
   signerAddress: Address;
+  unpinPrevious?: boolean;
 }
 
 export interface PushDependencies {
-  getEnvironment(): Promise<Pick<EnvironmentData, "version">>;
+  getEnvironment(): Promise<
+    Pick<EnvironmentData, "version"> & Partial<Pick<EnvironmentData, "blobCid">>
+  >;
   getActiveMembers(): Promise<Address[]>;
   generateAesKey(): Buffer;
   encryptBlob(content: string, key: Buffer): string;
   splitKey(key: Buffer): [bigint, bigint];
   uploadBlob(blob: string): Promise<string>;
+  unpinBlob?(cid: string): Promise<void>;
   encryptKeyPair(high: bigint, low: bigint): Promise<EncryptedKeyPair>;
   updateEnvironment(params: {
     inKeyHigh: Hex;
@@ -52,9 +58,13 @@ export interface PushDependencies {
 
 export interface PushResult {
   blobCid: string;
+  previousCid: string | null;
+  ciphertextSha256: string;
   previousVersion: bigint;
   newVersion: bigint;
   membersRegranted: Address[];
+  unpinnedPrevious: boolean;
+  unpinWarning?: string;
 }
 
 export async function pushEnvironment(
@@ -66,9 +76,11 @@ export async function pushEnvironment(
   // 1. Fetch current environment version for optimistic concurrency
   dependencies.onProgress?.("Fetching current environment version...");
   let currentVersion = 0n;
+  let previousCid: string | null = null;
   try {
     const envData = await dependencies.getEnvironment();
     currentVersion = envData.version;
+    previousCid = envData.blobCid && envData.blobCid.trim() ? envData.blobCid.trim() : null;
   } catch {
     // environment doesn't exist yet — version 0
   }
@@ -85,25 +97,44 @@ export async function pushEnvironment(
   dependencies.onProgress?.("Generating AES key and encrypting env blob...");
   const aesKey = dependencies.generateAesKey();
   const encryptedBlob = dependencies.encryptBlob(input.envContent, aesKey);
+  const { payload: envelopePayload, ciphertextSha256 } = wrapBlobEnvelope(
+    encryptedBlob,
+    previousCid,
+  );
   const [keyHigh, keyLow] = dependencies.splitKey(aesKey);
 
   // 4. Upload encrypted blob to IPFS
   dependencies.onProgress?.("Uploading encrypted blob to IPFS...");
-  const blobCid = await dependencies.uploadBlob(encryptedBlob);
+  const blobCid = await dependencies.uploadBlob(envelopePayload);
 
-  // 5. FHE-encrypt both AES key halves in a single batched SDK call
-  dependencies.onProgress?.("FHE-encrypting AES key via threshold network...");
-  const { inKeyHigh, inKeyLow, inputProof } = await dependencies.encryptKeyPair(keyHigh, keyLow);
+  // 5. FHE-encrypt both AES key halves and write to chain (clean up orphaned blob on any failure)
+  try {
+    dependencies.onProgress?.("FHE-encrypting AES key via threshold network...");
+    const { inKeyHigh, inKeyLow, inputProof } = await dependencies.encryptKeyPair(keyHigh, keyLow);
 
-  // 6. Write to chain
-  dependencies.onProgress?.("Writing encrypted environment to chain...");
-  await dependencies.updateEnvironment({
-    inKeyHigh,
-    inKeyLow,
-    inputProof,
-    blobCid,
-    expectedVersion: currentVersion,
-  });
+    // 6. Write to chain
+    dependencies.onProgress?.("Writing encrypted environment to chain...");
+    await dependencies.updateEnvironment({
+      inKeyHigh,
+      inKeyLow,
+      inputProof,
+      blobCid,
+      expectedVersion: currentVersion,
+    });
+  } catch (commitError) {
+    if (dependencies.unpinBlob && blobCid !== previousCid) {
+      try {
+        await dependencies.unpinBlob(blobCid);
+      } catch (cleanupError) {
+        const cleanupMessage =
+          cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+        dependencies.onProgress?.(
+          `Warning: failed to unpin orphaned blob ${blobCid}: ${cleanupMessage}`,
+        );
+      }
+    }
+    throw commitError;
+  }
 
   const newVersion = currentVersion + 1n;
 
@@ -125,11 +156,27 @@ export async function pushEnvironment(
     }
   }
 
+  let unpinnedPrevious = false;
+  let unpinWarning: string | undefined;
+  if (input.unpinPrevious && dependencies.unpinBlob && previousCid && previousCid !== blobCid) {
+    try {
+      await dependencies.unpinBlob(previousCid);
+      unpinnedPrevious = true;
+    } catch (unpinError) {
+      const message = unpinError instanceof Error ? unpinError.message : String(unpinError);
+      unpinWarning = `Failed to unpin previous blob ${previousCid}: ${message}`;
+    }
+  }
+
   return {
     blobCid,
+    previousCid,
+    ciphertextSha256,
     previousVersion: currentVersion,
     newVersion,
     membersRegranted: membersToRegrant,
+    unpinnedPrevious,
+    ...(unpinWarning !== undefined ? { unpinWarning } : {}),
   };
 }
 
@@ -161,6 +208,7 @@ export async function pushCommand(opts: PushOptions = {}): Promise<void> {
             envName,
             envContent,
             signerAddress: context.signer.address,
+            unpinPrevious: opts.unpinPrevious,
           },
           {
             getEnvironment: () => getEnvironment(registryAddress, projectId, envName, publicClient),
@@ -176,6 +224,7 @@ export async function pushCommand(opts: PushOptions = {}): Promise<void> {
             encryptBlob: aesEncryptNode,
             splitKey: splitAesKeyToUint128Node,
             uploadBlob: (blob) => uploadToIPFSNode(blob, envFile, storageCredential),
+            unpinBlob: (cid) => unpinFromIPFSNode(cid, storageCredential),
             encryptKeyPair: (high, low) =>
               fheEncryptUint128Pair(
                 fheClient,
@@ -220,6 +269,9 @@ export async function pushCommand(opts: PushOptions = {}): Promise<void> {
           console.log(
             chalk.dim(`  Re-granted access to ${result.membersRegranted.length} member(s)`),
           );
+        }
+        if (result.unpinWarning) {
+          console.warn(chalk.yellow(`  Warning: ${result.unpinWarning}`));
         }
       },
     );

@@ -41,8 +41,16 @@ with mode `0600`.
 
 - A compromised client, wallet, signer provider, or authorized process can expose plaintext it
   legitimately decrypts.
-- CoFHE has no `revokeAllow` for an existing handle. `team remove` must rotate to new handles;
-  copied old plaintext cannot be recalled.
+- CoFHE has no `revokeAllow` for an existing handle. `team remove` (and the dashboard revoke flow)
+  rotate to a fresh AES-256-GCM key and new handles; copied old plaintext cannot be recalled.
+- Pinata unpinning on rotation is best-effort. Third-party IPFS gateways or nodes that already
+  cached an old CID may continue serving that historical ciphertext after unpinning.
+- Rotating the AES/FHE key protects **new** environment versions, not previously exposed values.
+  Whenever a member is revoked, rotate the underlying upstream credentials (API keys, database
+  passwords, tokens) listed in the post-revoke key-name checklist at their providers and re-push.
+- Client-side `hasAccess()` preflight checks in the CLI (`fheenv pull`) and web dashboard are a UX
+  fast-fail only, not a cryptographic boundary. The real boundary for the current version is the
+  fresh AES-256 key and new FHE ciphertext handles.
 - Native keyrings depend on an unlocked macOS/Windows user session or a Linux Secret Service/D-Bus
   session. Production fails rather than falling back.
 - Local KMS policy reduces accidental misuse but does not contain a fully compromised workload. IAM

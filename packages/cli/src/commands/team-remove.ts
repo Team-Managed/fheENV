@@ -23,6 +23,7 @@ export interface TeamRemoveDependencies {
     envName: string;
     envFile?: string;
     excludeMembers: Address[];
+    unpinPrevious: boolean;
   }): Promise<unknown>;
 }
 
@@ -47,6 +48,7 @@ export async function removeMemberAndRotate(
       envName,
       envFile: opts.envFile,
       excludeMembers: [opts.member as Address],
+      unpinPrevious: true,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

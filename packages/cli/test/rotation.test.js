@@ -166,4 +166,157 @@ describe("rotation service", function () {
     assert.deepEqual(granted, [retained]);
     assert.equal(result.newVersion, 2n);
   });
+
+  it("wraps uploaded blob in v1 envelope and unpins previousCid strictly after updateEnvironment confirms when unpinPrevious is true", async function () {
+    const events = [];
+    let uploadedPayload = "";
+    const { rotateEnvironment } = require("../src/lib/rotation");
+    const { unwrapBlobEnvelope } = require("../src/lib/blob-envelope");
+
+    const result = await rotateEnvironment(
+      input({
+        envContent: "API_KEY=super-secret-value\nDB_URL=postgres://secret\n",
+        unpinPrevious: true,
+      }),
+      workingDependencies({
+        uploadBlob: async (blob) => {
+          events.push("upload");
+          uploadedPayload = blob;
+          return "bafy-new";
+        },
+        updateEnvironment: async () => {
+          events.push("update");
+        },
+        batchGrantAccess: async () => {
+          events.push("regrant");
+        },
+        unpinBlob: async (cid) => {
+          events.push(`unpin:${cid}`);
+        },
+      }),
+    );
+
+    const unwrapped = unwrapBlobEnvelope(uploadedPayload);
+    assert.equal(unwrapped.schemaVersion, 1);
+    assert.equal(unwrapped.previousCid, "bafy-old");
+    assert.equal(unwrapped.ciphertext, "encrypted-blob");
+    assert.equal(result.ciphertextSha256, unwrapped.ciphertextSha256);
+    assert.equal(result.unpinnedPrevious, true);
+    assert.equal(result.unpinWarning, undefined);
+    assert.deepEqual(result.secretKeyNames, ["API_KEY", "DB_URL"]);
+    assert.deepEqual(events, ["upload", "update", "regrant", "unpin:bafy-old"]);
+  });
+
+  it("does not unpin previousCid when updateEnvironment throws and best-effort unpins orphaned newCid without masking the error", async function () {
+    const unpinned = [];
+    const { rotateEnvironment } = require("../src/lib/rotation");
+
+    await assert.rejects(
+      rotateEnvironment(
+        input({ unpinPrevious: true }),
+        workingDependencies({
+          updateEnvironment: async () => {
+            throw new Error("chain commit failed");
+          },
+          unpinBlob: async (cid) => {
+            unpinned.push(cid);
+            throw new Error("pinata cleanup failed");
+          },
+        }),
+      ),
+      (error) => error.message === "chain commit failed",
+    );
+
+    assert.deepEqual(unpinned, ["bafy-new"]);
+  });
+
+  it("populates unpinWarning without failing rotation when unpinBlob(previousCid) throws", async function () {
+    const { rotateEnvironment } = require("../src/lib/rotation");
+
+    const result = await rotateEnvironment(
+      input({ unpinPrevious: true }),
+      workingDependencies({
+        unpinBlob: async () => {
+          throw new Error("pinata rate limited");
+        },
+      }),
+    );
+
+    assert.equal(result.unpinnedPrevious, false);
+    assert.match(result.unpinWarning ?? "", /pinata rate limited/);
+  });
+
+  it("skips unpinning previousCid when unpinPrevious is false or omitted", async function () {
+    const unpinned = [];
+    const { rotateEnvironment } = require("../src/lib/rotation");
+
+    const omittedResult = await rotateEnvironment(
+      input(),
+      workingDependencies({
+        unpinBlob: async (cid) => {
+          unpinned.push(cid);
+        },
+      }),
+    );
+    const falseResult = await rotateEnvironment(
+      input({ unpinPrevious: false }),
+      workingDependencies({
+        unpinBlob: async (cid) => {
+          unpinned.push(cid);
+        },
+      }),
+    );
+
+    assert.deepEqual(unpinned, []);
+    assert.equal(omittedResult.unpinnedPrevious, false);
+    assert.equal(falseResult.unpinnedPrevious, false);
+  });
+
+  it("re-reads getActiveMembers right before batchGrantAccess (write-skew guard)", async function () {
+    const midRotationRevoked = "0x3333333333333333333333333333333333333333";
+    let memberReadCount = 0;
+    const granted = [];
+    const { rotateEnvironment } = require("../src/lib/rotation");
+
+    const result = await rotateEnvironment(
+      input(),
+      workingDependencies({
+        getActiveMembers: async () => {
+          memberReadCount += 1;
+          return memberReadCount === 1
+            ? [removed, midRotationRevoked, retained]
+            : [removed, retained];
+        },
+        batchGrantAccess: async (members) => {
+          granted.push(...members);
+        },
+      }),
+    );
+
+    assert.equal(memberReadCount, 2);
+    assert.deepEqual(granted, [retained]);
+    assert.deepEqual(result.membersRegranted, [retained]);
+  });
+
+  it("best-effort unpins orphaned newCid when FHE encryption fails after upload", async function () {
+    const unpinned = [];
+    const { rotateEnvironment } = require("../src/lib/rotation");
+
+    await assert.rejects(
+      rotateEnvironment(
+        input({ unpinPrevious: true }),
+        workingDependencies({
+          encryptKeyPair: async () => {
+            throw new Error("ZK proof verification failed");
+          },
+          unpinBlob: async (cid) => {
+            unpinned.push(cid);
+          },
+        }),
+      ),
+      (error) => error.message === "ZK proof verification failed",
+    );
+
+    assert.deepEqual(unpinned, ["bafy-new"]);
+  });
 });

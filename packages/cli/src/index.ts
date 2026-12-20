@@ -146,9 +146,14 @@ program
   .description("Encrypt and push .env to IPFS, write FHE key handles to chain")
   .option("-f, --file <path>", "Path to .env file", ".env")
   .option("-e, --env <envName>", "Environment name", "production")
+  .option("--unpin-previous", "Best-effort unpin the previous IPFS blob after commit confirms")
   .action(async (opts) => {
     try {
-      await pushCommand({ envFile: opts.file, envName: opts.env });
+      await pushCommand({
+        envFile: opts.file,
+        envName: opts.env,
+        unpinPrevious: Boolean(opts.unpinPrevious),
+      });
     } catch (err) {
       console.error(chalk.red(`Error: ${(err as Error).message}`));
       process.exit(1);
@@ -234,9 +239,18 @@ team
   .command("remove-owner")
   .description("Remove a co-owner from the project (primary owner only)")
   .requiredOption("-o, --owner <address>", "Ethereum address of the co-owner to remove")
+  .option(
+    "--revoke-env <envName>",
+    "Also revoke decrypt access from this environment and rotate it",
+  )
+  .option("-f, --file <path>", "Optional plaintext env file to re-encrypt when using --revoke-env")
   .action(async (opts) => {
     try {
-      await teamRemoveOwnerCommand({ owner: opts.owner });
+      await teamRemoveOwnerCommand({
+        owner: opts.owner,
+        revokeEnv: opts.revokeEnv,
+        envFile: opts.file,
+      });
     } catch (err) {
       console.error(chalk.red(`Error: ${(err as Error).message}`));
       process.exit(1);

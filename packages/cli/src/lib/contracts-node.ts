@@ -266,6 +266,27 @@ export async function getEnvironment(
   };
 }
 
+/**
+ * UX preflight check for whether an address is currently marked active on-chain.
+ * Note: This is a UX guard only — not a cryptographic boundary. The real boundary
+ * for the current version is the fresh AES-256 key and new FHE ciphertext handles.
+ */
+export async function hasAccess(
+  registryAddress: Address,
+  projectId: bigint,
+  envName: string,
+  member: Address,
+  publicClient: PublicClient,
+): Promise<boolean> {
+  const normalizedEnvName = normalizeEnvName(envName);
+  return (await publicClient.readContract({
+    address: registryAddress,
+    abi: REGISTRY_ABI,
+    functionName: "hasAccess",
+    args: [projectId, normalizedEnvName, member],
+  })) as boolean;
+}
+
 // ── Write helpers ──────────────────────────────────────────────────────────────
 
 export async function createProject(

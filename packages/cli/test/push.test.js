@@ -105,4 +105,130 @@ describe("push service", function () {
         error.recoveryCommand === "fheenv rotate --env staging --regrant-only",
     );
   });
+
+  it("keeps previousCid pinned by default and wraps uploaded blob in v1 envelope", async function () {
+    const { pushEnvironment } = require("../src/commands/push");
+    const { unwrapBlobEnvelope } = require("../src/lib/blob-envelope");
+    const unpinned = [];
+    let uploadedPayload = "";
+
+    const result = await pushEnvironment(
+      {
+        envName: "production",
+        envContent: "SECRET=123",
+        signerAddress: owner,
+      },
+      workingDependencies({
+        getEnvironment: async () => ({ version: 1n, blobCid: "bafy-prev" }),
+        uploadBlob: async (blob) => {
+          uploadedPayload = blob;
+          return "bafy-next";
+        },
+        unpinBlob: async (cid) => {
+          unpinned.push(cid);
+        },
+      }),
+    );
+
+    const unwrapped = unwrapBlobEnvelope(uploadedPayload);
+    assert.equal(unwrapped.schemaVersion, 1);
+    assert.equal(unwrapped.previousCid, "bafy-prev");
+    assert.equal(unwrapped.ciphertext, "encrypted-blob");
+    assert.equal(result.previousCid, "bafy-prev");
+    assert.equal(result.ciphertextSha256, unwrapped.ciphertextSha256);
+    assert.equal(result.unpinnedPrevious, false);
+    assert.deepEqual(unpinned, []);
+  });
+
+  it("unpins previousCid after updateEnvironment confirms when unpinPrevious is true", async function () {
+    const { pushEnvironment } = require("../src/commands/push");
+    const events = [];
+
+    const result = await pushEnvironment(
+      {
+        envName: "production",
+        envContent: "SECRET=123",
+        signerAddress: owner,
+        unpinPrevious: true,
+      },
+      workingDependencies({
+        getEnvironment: async () => ({ version: 1n, blobCid: "bafy-prev" }),
+        uploadBlob: async () => {
+          events.push("upload");
+          return "bafy-next";
+        },
+        updateEnvironment: async () => {
+          events.push("update");
+        },
+        batchGrantAccess: async () => {
+          events.push("regrant");
+        },
+        unpinBlob: async (cid) => {
+          events.push(`unpin:${cid}`);
+        },
+      }),
+    );
+
+    assert.equal(result.unpinnedPrevious, true);
+    assert.deepEqual(events, ["upload", "update", "regrant", "unpin:bafy-prev"]);
+  });
+
+  it("best-effort unpins orphaned newCid if updateEnvironment fails without unpinning previousCid", async function () {
+    const { pushEnvironment } = require("../src/commands/push");
+    const unpinned = [];
+
+    await assert.rejects(
+      pushEnvironment(
+        {
+          envName: "production",
+          envContent: "SECRET=123",
+          signerAddress: owner,
+          unpinPrevious: true,
+        },
+        workingDependencies({
+          getEnvironment: async () => ({ version: 1n, blobCid: "bafy-prev" }),
+          uploadBlob: async () => "bafy-orphan",
+          updateEnvironment: async () => {
+            throw new Error("tx reverted");
+          },
+          unpinBlob: async (cid) => {
+            unpinned.push(cid);
+            throw new Error("unpin failed");
+          },
+        }),
+      ),
+      (error) => error.message === "tx reverted",
+    );
+
+    assert.deepEqual(unpinned, ["bafy-orphan"]);
+  });
+
+  it("best-effort unpins orphaned newCid when FHE encryption fails after upload", async function () {
+    const { pushEnvironment } = require("../src/commands/push");
+    const unpinned = [];
+
+    await assert.rejects(
+      pushEnvironment(
+        {
+          envName: "production",
+          envContent: "SECRET=123",
+          signerAddress: owner,
+          unpinPrevious: true,
+        },
+        workingDependencies({
+          getEnvironment: async () => ({ version: 1n, blobCid: "bafy-prev" }),
+          uploadBlob: async () => "bafy-orphan",
+          encryptKeyPair: async () => {
+            throw new Error("ZK proof verification failed");
+          },
+          unpinBlob: async (cid) => {
+            unpinned.push(cid);
+          },
+        }),
+      ),
+      (error) => error.message === "ZK proof verification failed",
+    );
+
+    assert.deepEqual(unpinned, ["bafy-orphan"]);
+  });
 });

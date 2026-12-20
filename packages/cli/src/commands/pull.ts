@@ -7,7 +7,13 @@ import { readProjectConfig } from "../lib/config";
 import { createCommandContext, withCommandContext } from "../lib/command-context";
 import { aesDecryptNode, joinUint128ToAesKeyNode } from "../lib/aes-node";
 import { fetchFromIPFSNode } from "../lib/ipfs-node";
-import { getEnvironment, normalizeEnvName, type EnvironmentData } from "../lib/contracts-node";
+import { unwrapBlobEnvelope } from "../lib/blob-envelope";
+import {
+  getEnvironment,
+  hasAccess,
+  normalizeEnvName,
+  type EnvironmentData,
+} from "../lib/contracts-node";
 import { createFheClient, fheDecryptUint128Pair } from "../lib/fhe-node";
 import { captureAnalytics } from "../lib/analytics";
 
@@ -22,6 +28,10 @@ export interface PullInput {
 }
 
 export interface PullDependencies {
+  /**
+   * UX preflight check only — not a cryptographic boundary.
+   */
+  hasAccess?(): Promise<boolean>;
   getEnvironment(): Promise<
     Pick<EnvironmentData, "aesKeyHigh" | "aesKeyLow" | "blobCid" | "version" | "updatedAt">
   >;
@@ -46,6 +56,16 @@ export async function pullEnvironment(
 ): Promise<PullResult> {
   const envName = normalizeEnvName(input.envName);
 
+  if (dependencies.hasAccess) {
+    dependencies.onProgress?.("Checking on-chain access...");
+    const allowed = await dependencies.hasAccess();
+    if (!allowed) {
+      throw new Error(
+        `Access denied for environment "${envName}". Your address is not marked active on-chain.`,
+      );
+    }
+  }
+
   dependencies.onProgress?.("Reading environment from chain...");
   const envData = await dependencies.getEnvironment();
   if (!envData.blobCid) {
@@ -60,8 +80,9 @@ export async function pullEnvironment(
   const aesKey = dependencies.joinKey(keyHigh, keyLow);
 
   dependencies.onProgress?.("Fetching and decrypting env blob from IPFS...");
-  const encryptedBlob = await dependencies.fetchBlob(envData.blobCid);
-  const envContent = dependencies.decryptBlob(encryptedBlob, aesKey);
+  const rawBlob = await dependencies.fetchBlob(envData.blobCid);
+  const { ciphertext } = unwrapBlobEnvelope(rawBlob);
+  const envContent = dependencies.decryptBlob(ciphertext, aesKey);
 
   dependencies.writeOutput(input.outPath, envContent);
 
@@ -93,6 +114,8 @@ export async function pullCommand(opts: PullOptions = {}): Promise<void> {
         const result = await pullEnvironment(
           { envName, outPath },
           {
+            hasAccess: () =>
+              hasAccess(registryAddress, projectId, envName, context.signer.address, publicClient),
             getEnvironment: () => getEnvironment(registryAddress, projectId, envName, publicClient),
             decryptKeyPair: (highHandle, lowHandle) =>
               fheDecryptUint128Pair(fheClient, highHandle, lowHandle, config.chainId),
