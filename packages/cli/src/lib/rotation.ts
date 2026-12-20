@@ -1,5 +1,5 @@
-import type { Address } from "viem";
-import type { EnvironmentData, InEuint128 } from "./contracts-node";
+import type { Address, Hex } from "viem";
+import type { EncryptedKeyPair, EnvironmentData } from "./contracts-node";
 
 export interface RotationInput {
   envName: string;
@@ -18,11 +18,11 @@ export interface RotationDependencies {
   encryptBlob(content: string, key: Buffer): string;
   splitKey(key: Buffer): [bigint, bigint];
   uploadBlob(blob: string): Promise<string>;
-  encryptKeyHalf?(value: bigint): Promise<InEuint128>;
-  encryptKeyPair?(high: bigint, low: bigint): Promise<[InEuint128, InEuint128]>;
+  encryptKeyPair(high: bigint, low: bigint): Promise<EncryptedKeyPair>;
   updateEnvironment(params: {
-    inKeyHigh: InEuint128;
-    inKeyLow: InEuint128;
+    inKeyHigh: Hex;
+    inKeyLow: Hex;
+    inputProof: Hex;
     blobCid: string;
     expectedVersion: bigint;
   }): Promise<void>;
@@ -89,20 +89,12 @@ export async function rotateEnvironment(
   const encryptedBlob = dependencies.encryptBlob(plaintext, key);
   const [keyHigh, keyLow] = dependencies.splitKey(key);
   const newCid = await dependencies.uploadBlob(encryptedBlob);
-  const [inKeyHigh, inKeyLow] = dependencies.encryptKeyPair
-    ? await dependencies.encryptKeyPair(keyHigh, keyLow)
-    : dependencies.encryptKeyHalf
-      ? await Promise.all([
-          dependencies.encryptKeyHalf(keyHigh),
-          dependencies.encryptKeyHalf(keyLow),
-        ])
-      : (() => {
-          throw new Error("encryptKeyPair or encryptKeyHalf dependency is required.");
-        })();
+  const { inKeyHigh, inKeyLow, inputProof } = await dependencies.encryptKeyPair(keyHigh, keyLow);
 
   await dependencies.updateEnvironment({
     inKeyHigh,
     inKeyLow,
+    inputProof,
     blobCid: newCid,
     expectedVersion: current.version,
   });

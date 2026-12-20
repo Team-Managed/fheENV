@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import chalk from "chalk";
 import ora from "ora";
-import { type Address } from "viem";
+import { type Address, type Hex } from "viem";
 import { readProjectConfig, requireDeployedAtBlock } from "../lib/config";
 import { createCommandContext, withCommandContext } from "../lib/command-context";
 import { generateAesKeyNode, aesEncryptNode, splitAesKeyToUint128Node } from "../lib/aes-node";
@@ -13,15 +13,10 @@ import {
   getEnvironment,
   normalizeEnvName,
   updateEnvironment,
+  type EncryptedKeyPair,
   type EnvironmentData,
-  type InEuint128,
 } from "../lib/contracts-node";
-import {
-  createFheClient,
-  fheEncryptUint128,
-  fheEncryptUint128Pair,
-  toInEuint128,
-} from "../lib/fhe-node";
+import { createFheClient, fheEncryptUint128Pair } from "../lib/fhe-node";
 import { PartialRotationError, grantMembersInBatches } from "../lib/rotation";
 import { captureAnalytics } from "../lib/analytics";
 
@@ -43,11 +38,11 @@ export interface PushDependencies {
   encryptBlob(content: string, key: Buffer): string;
   splitKey(key: Buffer): [bigint, bigint];
   uploadBlob(blob: string): Promise<string>;
-  encryptKeyHalf?(value: bigint): Promise<InEuint128>;
-  encryptKeyPair?(high: bigint, low: bigint): Promise<[InEuint128, InEuint128]>;
+  encryptKeyPair(high: bigint, low: bigint): Promise<EncryptedKeyPair>;
   updateEnvironment(params: {
-    inKeyHigh: InEuint128;
-    inKeyLow: InEuint128;
+    inKeyHigh: Hex;
+    inKeyLow: Hex;
+    inputProof: Hex;
     blobCid: string;
     expectedVersion: bigint;
   }): Promise<void>;
@@ -96,24 +91,16 @@ export async function pushEnvironment(
   dependencies.onProgress?.("Uploading encrypted blob to IPFS...");
   const blobCid = await dependencies.uploadBlob(encryptedBlob);
 
-  // 5. FHE-encrypt both AES key halves in a single batched SDK call when available
+  // 5. FHE-encrypt both AES key halves in a single batched SDK call
   dependencies.onProgress?.("FHE-encrypting AES key via threshold network...");
-  const [inKeyHigh, inKeyLow] = dependencies.encryptKeyPair
-    ? await dependencies.encryptKeyPair(keyHigh, keyLow)
-    : dependencies.encryptKeyHalf
-      ? await Promise.all([
-          dependencies.encryptKeyHalf(keyHigh),
-          dependencies.encryptKeyHalf(keyLow),
-        ])
-      : (() => {
-          throw new Error("encryptKeyPair or encryptKeyHalf dependency is required.");
-        })();
+  const { inKeyHigh, inKeyLow, inputProof } = await dependencies.encryptKeyPair(keyHigh, keyLow);
 
   // 6. Write to chain
   dependencies.onProgress?.("Writing encrypted environment to chain...");
   await dependencies.updateEnvironment({
     inKeyHigh,
     inKeyLow,
+    inputProof,
     blobCid,
     expectedVersion: currentVersion,
   });
@@ -189,19 +176,14 @@ export async function pushCommand(opts: PushOptions = {}): Promise<void> {
             encryptBlob: aesEncryptNode,
             splitKey: splitAesKeyToUint128Node,
             uploadBlob: (blob) => uploadToIPFSNode(blob, envFile, storageCredential),
-            encryptKeyPair: async (high, low) => {
-              const [encHigh, encLow] = await fheEncryptUint128Pair(
+            encryptKeyPair: (high, low) =>
+              fheEncryptUint128Pair(
                 fheClient,
                 high,
                 low,
                 context.signer.address,
                 config.chainId,
-              );
-              return [toInEuint128(encHigh), toInEuint128(encLow)];
-            },
-            encryptKeyHalf: async (value) =>
-              toInEuint128(
-                await fheEncryptUint128(fheClient, value, context.signer.address, config.chainId),
+                registryAddress,
               ),
             updateEnvironment: (params) =>
               updateEnvironment(

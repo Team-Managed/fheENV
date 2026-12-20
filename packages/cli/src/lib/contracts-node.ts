@@ -1,14 +1,13 @@
-// ABI derived from compiled fheENVRegistry artifact.
-// InEuint128 tuple: (uint256 ctHash, uint8 securityZone, uint8 utype, bytes signature)
+// ABI derived from compiled fheENVRegistry artifact (@fhenixprotocol/cofhe-contracts 1.0.0).
+// externalEuint128 values are bytes32 handles verified with a single shared batch inputProof.
 import { type PublicClient, type WalletClient, type Address, type Hex } from "viem";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
-export interface InEuint128 {
-  ctHash: bigint;
-  securityZone: number;
-  utype: number;
-  signature: Hex;
+export interface EncryptedKeyPair {
+  inKeyHigh: Hex; // bytes32 externalEuint128 handle
+  inKeyLow: Hex; // bytes32 externalEuint128 handle
+  inputProof: Hex; // single shared batch signature covering both handles
 }
 
 export interface EnvironmentData {
@@ -60,28 +59,9 @@ const REGISTRY_ABI = [
     inputs: [
       { internalType: "uint256", name: "projectId", type: "uint256" },
       { internalType: "string", name: "envName", type: "string" },
-      {
-        components: [
-          { internalType: "uint256", name: "ctHash", type: "uint256" },
-          { internalType: "uint8", name: "securityZone", type: "uint8" },
-          { internalType: "uint8", name: "utype", type: "uint8" },
-          { internalType: "bytes", name: "signature", type: "bytes" },
-        ],
-        internalType: "struct InEuint128",
-        name: "inKeyHigh",
-        type: "tuple",
-      },
-      {
-        components: [
-          { internalType: "uint256", name: "ctHash", type: "uint256" },
-          { internalType: "uint8", name: "securityZone", type: "uint8" },
-          { internalType: "uint8", name: "utype", type: "uint8" },
-          { internalType: "bytes", name: "signature", type: "bytes" },
-        ],
-        internalType: "struct InEuint128",
-        name: "inKeyLow",
-        type: "tuple",
-      },
+      { internalType: "externalEuint128", name: "inKeyHigh", type: "bytes32" },
+      { internalType: "externalEuint128", name: "inKeyLow", type: "bytes32" },
+      { internalType: "bytes", name: "inputProof", type: "bytes" },
       { internalType: "string", name: "blobCid", type: "string" },
       { internalType: "uint256", name: "expectedVersion", type: "uint256" },
     ],
@@ -333,8 +313,9 @@ export async function updateEnvironment(
   params: {
     projectId: bigint;
     envName: string;
-    inKeyHigh: InEuint128;
-    inKeyLow: InEuint128;
+    inKeyHigh: Hex;
+    inKeyLow: Hex;
+    inputProof: Hex;
     blobCid: string;
     expectedVersion: bigint;
   },
@@ -354,6 +335,7 @@ export async function updateEnvironment(
       normalizedEnvName,
       params.inKeyHigh,
       params.inKeyLow,
+      params.inputProof,
       params.blobCid,
       params.expectedVersion,
     ],

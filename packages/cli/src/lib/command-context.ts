@@ -165,7 +165,7 @@ export async function createCommandContext(
           contracts: {
             [config.registryAddress]: [
               "createProject(string)",
-              "updateEnvironment(uint256,string,(uint256,uint8,uint8,bytes),(uint256,uint8,uint8,bytes),string,uint256)",
+              "updateEnvironment(uint256,string,bytes32,bytes32,bytes,string,uint256)",
               "grantAccess(uint256,string,address)",
               "revokeAccess(uint256,string,address)",
               "batchGrantAccess(uint256,string,address[])",

@@ -20,13 +20,7 @@ import {
   batchGrantAccess,
   getActiveMembers,
 } from "../lib/contracts-node";
-import {
-  createFheClient,
-  fheDecryptUint128Pair,
-  fheEncryptUint128,
-  fheEncryptUint128Pair,
-  toInEuint128,
-} from "../lib/fhe-node";
+import { createFheClient, fheDecryptUint128Pair, fheEncryptUint128Pair } from "../lib/fhe-node";
 import {
   PartialRotationError,
   grantMembersInBatches,
@@ -137,19 +131,14 @@ export async function rotateCommand(opts: RotateOptions = {}): Promise<RotationR
             encryptBlob: aesEncryptNode,
             splitKey: splitAesKeyToUint128Node,
             uploadBlob: (blob) => uploadToIPFSNode(blob, envName, storageCredential),
-            encryptKeyPair: async (high, low) => {
-              const [encHigh, encLow] = await fheEncryptUint128Pair(
+            encryptKeyPair: (high, low) =>
+              fheEncryptUint128Pair(
                 fheClient,
                 high,
                 low,
                 context.signer.address,
                 config.chainId,
-              );
-              return [toInEuint128(encHigh), toInEuint128(encLow)];
-            },
-            encryptKeyHalf: async (value) =>
-              toInEuint128(
-                await fheEncryptUint128(fheClient, value, context.signer.address, config.chainId),
+                registryAddress,
               ),
             updateEnvironment: (params) =>
               updateEnvironment(
