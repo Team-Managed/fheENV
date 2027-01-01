@@ -289,6 +289,14 @@ export async function hasAccess(
 
 // ── Write helpers ──────────────────────────────────────────────────────────────
 
+async function waitForSuccessfulReceipt(publicClient: PublicClient, hash: Hex, action: string) {
+  const receipt = await publicClient.waitForTransactionReceipt({ hash });
+  if (receipt.status !== "success") {
+    throw new Error(`${action} transaction reverted on-chain (tx: ${hash}).`);
+  }
+  return receipt;
+}
+
 export async function createProject(
   registryAddress: Address,
   name: string,
@@ -306,27 +314,27 @@ export async function createProject(
     account,
     chain: walletClient.chain ?? null,
   });
-  const receipt = await publicClient.waitForTransactionReceipt({ hash });
+  const receipt = await waitForSuccessfulReceipt(publicClient, hash, "createProject");
 
   // Parse ProjectCreated log to get projectId
   // keccak256("ProjectCreated(uint256,address,string)")
   const projectCreatedTopic =
     "0x9d9ec461f162f3f4fdb9f6d189bfe13c59e48d8acd23a4c3bfcf7cc0fe4e84ed" as Hex;
+  const expectedRegistryAddress = registryAddress.toLowerCase();
 
   for (const log of receipt.logs) {
-    if (log.topics[0] === projectCreatedTopic && log.topics[1]) {
+    if (
+      log.address.toLowerCase() === expectedRegistryAddress &&
+      log.topics[0] === projectCreatedTopic &&
+      log.topics[1]
+    ) {
       return BigInt(log.topics[1]);
     }
   }
 
-  // Fallback: read nextProjectId - 1
-  const next = (await publicClient.readContract({
-    address: registryAddress,
-    abi: REGISTRY_ABI,
-    functionName: "nextProjectId",
-    args: [],
-  })) as bigint;
-  return next - 1n;
+  throw new Error(
+    `createProject succeeded on-chain (tx: ${hash}) but ProjectCreated event from ${registryAddress} was missing.`,
+  );
 }
 
 export async function updateEnvironment(
@@ -363,7 +371,7 @@ export async function updateEnvironment(
     account,
     chain: walletClient.chain ?? null,
   });
-  await publicClient.waitForTransactionReceipt({ hash });
+  await waitForSuccessfulReceipt(publicClient, hash, "updateEnvironment");
 }
 
 export async function grantAccess(
@@ -386,7 +394,7 @@ export async function grantAccess(
     account,
     chain: walletClient.chain ?? null,
   });
-  await publicClient.waitForTransactionReceipt({ hash });
+  await waitForSuccessfulReceipt(publicClient, hash, "grantAccess");
 }
 
 export async function revokeAccess(
@@ -409,7 +417,7 @@ export async function revokeAccess(
     account,
     chain: walletClient.chain ?? null,
   });
-  await publicClient.waitForTransactionReceipt({ hash });
+  await waitForSuccessfulReceipt(publicClient, hash, "revokeAccess");
 }
 
 export async function removeOwner(
@@ -430,7 +438,7 @@ export async function removeOwner(
     account,
     chain: walletClient.chain ?? null,
   });
-  await publicClient.waitForTransactionReceipt({ hash });
+  await waitForSuccessfulReceipt(publicClient, hash, "removeOwner");
 }
 
 export async function batchGrantAccess(
@@ -457,7 +465,7 @@ export async function batchGrantAccess(
       account,
       chain: walletClient.chain ?? null,
     });
-    await publicClient.waitForTransactionReceipt({ hash });
+    await waitForSuccessfulReceipt(publicClient, hash, "batchGrantAccess");
   }
 }
 
